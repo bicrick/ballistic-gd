@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gradient Descent Playground Results</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f5f5f7;
+            color: #333;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        header {
+            text-align: center;
+            margin-bottom: 40px;
+        }
+        h1 {
+            font-weight: 600;
+            color: #1d1d1f;
+        }
+        .charts-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(500px, 1fr));
+            gap: 20px;
+        }
+        .card {
+            background: white;
+            border-radius: 18px;
+            padding: 20px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+        }
+        h2 {
+            font-size: 1.2rem;
+            margin-top: 0;
+            margin-bottom: 15px;
+            color: #86868b;
+        }
+        canvas {
+            width: 100% !important;
+            height: 300px !important;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <h1>Gradient Descent Playground</h1>
+        <p>Comparing Optimization Algorithms on MNIST</p>
+    </header>
+
+    <div class="charts-grid">
+        <div class="card">
+            <h2>Training Loss (Convergence)</h2>
+            <canvas id="lossChart"></canvas>
+        </div>
+        <div class="card">
+            <h2>Validation Accuracy</h2>
+            <canvas id="accChart"></canvas>
+        </div>
+        <div class="card">
+            <h2>Training Efficiency (Time vs Accuracy)</h2>
+            <canvas id="timeChart"></canvas>
+        </div>
+    </div>
+</div>
+
+<script>
+    async function loadData() {
+        try {
+            const response = await fetch('data.json');
+            const data = await response.json();
+            renderCharts(data);
+        } catch (error) {
+            console.error('Error loading data.json:', error);
+            document.body.innerHTML += '<p style="text-align:center; color:red;">Error loading data.json. Did you run src/export_logs.py?</p>';
+        }
+    }
+
+    function renderCharts(data) {
+        const algorithms = Object.keys(data);
+        
+        // Color palette
+        const colors = [
+            'rgba(255, 99, 132, 1)',   // Red
+            'rgba(54, 162, 235, 1)',   // Blue
+            'rgba(255, 206, 86, 1)',   // Yellow
+            'rgba(75, 192, 192, 1)',   // Teal
+            'rgba(153, 102, 255, 1)',  // Purple
+            'rgba(255, 159, 64, 1)'    // Orange
+        ];
+
+        const createDataset = (key, metric) => {
+            return algorithms.map((algo, index) => ({
+                label: algo,
+                data: data[algo][metric].map(point => ({x: point.step, y: point.value})),
+                borderColor: colors[index % colors.length],
+                backgroundColor: 'transparent',
+                borderWidth: 2,
+                tension: 0.3,
+                pointRadius: 3
+            }));
+        };
+
+        // 1. Loss Chart
+        new Chart(document.getElementById('lossChart'), {
+            type: 'line',
+            data: { datasets: createDataset('train_loss', 'train_loss') },
+            options: {
+                responsive: true,
+                scales: {
+                    x: { type: 'linear', title: { display: true, text: 'Epoch' } },
+                    y: { title: { display: true, text: 'Loss' } }
+                }
+            }
+        });
+
+        // 2. Accuracy Chart
+        new Chart(document.getElementById('accChart'), {
+            type: 'line',
+            data: { datasets: createDataset('val_acc', 'val_acc') },
+            options: {
+                responsive: true,
+                scales: {
+                    x: { type: 'linear', title: { display: true, text: 'Epoch' } },
+                    y: { title: { display: true, text: 'Accuracy (%)' } }
+                }
+            }
+        });
+
+        // 3. Time Efficiency Chart (Scatter plot of Time vs Final Accuracy per epoch)
+        // We need to map time (x) to accuracy (y)
+        const timeDatasets = algorithms.map((algo, index) => {
+            const times = data[algo]['time'];
+            const accs = data[algo]['val_acc'];
+            
+            // Zip time and acc arrays
+            const scatterData = times.map((t, i) => ({
+                x: t.value,
+                y: accs[i] ? accs[i].value : null
+            })).filter(p => p.y !== null);
+
+            return {
+                label: algo,
+                data: scatterData,
+                borderColor: colors[index % colors.length],
+                backgroundColor: colors[index % colors.length],
+                showLine: true,
+                borderWidth: 2,
+                tension: 0.3
+            };
+        });
+
+        new Chart(document.getElementById('timeChart'), {
+            type: 'scatter',
+            data: { datasets: timeDatasets },
+            options: {
+                responsive: true,
+                scales: {
+                    x: { type: 'linear', title: { display: true, text: 'Time Elapsed (s)' } },
+                    y: { title: { display: true, text: 'Validation Accuracy (%)' } }
+                }
+            }
+        });
+    }
+
+    loadData();
+</script>
+
+</body>
+</html>
+

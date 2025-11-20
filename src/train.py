@@ -1,0 +1,115 @@
+import torch
+import torch.nn as nn
+import time
+from tqdm import tqdm
+from torch.utils.tensorboard import SummaryWriter
+
+def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, writer):
+    model.train()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+    
+    pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}", unit="batch")
+    
+    for batch_idx, (data, target) in enumerate(pbar):
+        data, target = data.to(device), target.to(device)
+        
+        # Capture output for metrics
+        output_holder = {}
+        
+        def closure():
+            optimizer.zero_grad()
+            out = model(data)
+            loss = criterion(out, target)
+            loss.backward()
+            
+            # Capture the first forward pass output for metrics
+            if 'out' not in output_holder:
+                output_holder['out'] = out.detach() # Detach to save memory?
+                
+            return loss
+        
+        # Update weights
+        # Note: optimizer.step() returns the loss from the closure
+        loss = optimizer.step(closure)
+        
+        # Retrieve captured output
+        output = output_holder['out']
+        
+        # Statistics
+        running_loss += loss.item()
+        _, predicted = torch.max(output.data, 1)
+        total += target.size(0)
+        correct += (predicted == target).sum().item()
+        
+        # Log step-level metrics
+        global_step = epoch * len(train_loader) + batch_idx
+        if batch_idx % 10 == 0:
+            writer.add_scalar('Training/Loss_Step', loss.item(), global_step)
+            
+            # Log gradient norms (useful for physics/ballistics debugging)
+            total_norm = 0
+            for p in model.parameters():
+                if p.grad is not None:
+                    param_norm = p.grad.data.norm(2)
+                    total_norm += param_norm.item() ** 2
+            total_norm = total_norm ** 0.5
+            writer.add_scalar('Debug/Gradient_Norm', total_norm, global_step)
+            
+        pbar.set_postfix({'loss': loss.item()})
+        
+    epoch_loss = running_loss / len(train_loader)
+    epoch_acc = 100. * correct / total
+    
+    return epoch_loss, epoch_acc
+
+def evaluate(model, test_loader, criterion, device):
+    model.eval()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+    
+    with torch.no_grad():
+        for data, target in test_loader:
+            data, target = data.to(device), target.to(device)
+            
+            output = model(data)
+            loss = criterion(output, target)
+            
+            running_loss += loss.item()
+            _, predicted = torch.max(output.data, 1)
+            total += target.size(0)
+            correct += (predicted == target).sum().item()
+            
+    avg_loss = running_loss / len(test_loader)
+    accuracy = 100. * correct / total
+    
+    return avg_loss, accuracy
+
+def train_experiment(experiment_name, model, optimizer, train_loader, test_loader, epochs=5, device='cpu'):
+    writer = SummaryWriter(f'runs/{experiment_name}')
+    criterion = nn.CrossEntropyLoss()
+    
+    print(f"\nStarting experiment: {experiment_name}")
+    print(f"Device: {device}")
+    
+    model.to(device)
+    
+    start_time = time.time()
+    
+    for epoch in range(epochs):
+        train_loss, train_acc = train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, writer)
+        test_loss, test_acc = evaluate(model, test_loader, criterion, device)
+        
+        # Log epoch-level metrics
+        writer.add_scalar('Training/Loss_Epoch', train_loss, epoch)
+        writer.add_scalar('Training/Accuracy_Epoch', train_acc, epoch)
+        writer.add_scalar('Validation/Loss', test_loss, epoch)
+        writer.add_scalar('Validation/Accuracy', test_acc, epoch)
+        writer.add_scalar('Performance/Time_Elapsed', time.time() - start_time, epoch)
+        
+        print(f"Epoch {epoch+1}/{epochs} - Train Loss: {train_loss:.4f} - Train Acc: {train_acc:.2f}% - Test Acc: {test_acc:.2f}%")
+        
+    writer.close()
+    print(f"Experiment {experiment_name} completed.")
