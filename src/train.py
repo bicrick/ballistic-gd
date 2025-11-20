@@ -88,7 +88,8 @@ def evaluate(model, test_loader, criterion, device):
     return avg_loss, accuracy
 
 def train_experiment(experiment_name, model, optimizer, train_loader, test_loader, epochs=5, device='cpu'):
-    writer = SummaryWriter(f'runs/{experiment_name}')
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    writer = SummaryWriter(f'runs/{experiment_name}/{timestamp}')
     criterion = nn.CrossEntropyLoss()
     
     print(f"\nStarting experiment: {experiment_name}")

@@ -64,6 +64,7 @@ def run_experiment(experiment_name, device):
                                      momentum=0.9,
                                      gravity=0.001,
                                      dt=1.0,
+                                     max_air_steps=100,
                                      debug=True)
         train_experiment("Ballistic", model, optimizer, train_loader, test_loader, epochs=50, device=device)
 

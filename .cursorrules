@@ -1,0 +1,6 @@
+# Cursor Rules for Ballistic GD Project
+
+## Training Commands
+- The user will run all training commands themselves. Do not execute training runs automatically.
+- When suggesting training commands or testing implementations, provide the command but do not run it unless explicitly requested.
+
