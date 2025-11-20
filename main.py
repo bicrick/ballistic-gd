@@ -1,7 +1,7 @@
 import argparse
 import torch
 import torch.optim as optim
-from src.data import get_dataloaders
+from src.data import get_dataloaders, get_full_train_data
 from src.model import SimpleMLP
 from src.train import train_experiment
 from src.optimizers import SkeletonOptimizer, BallisticOptimizer
@@ -53,10 +53,18 @@ def run_experiment(experiment_name, device):
         train_experiment("Custom_Skeleton", model, optimizer, train_loader, test_loader, epochs=EPOCHS_DEFAULT, device=device)
     
     elif experiment_name == "Ballistic":
-        print("\n--- Experiment: Ballistic Gradient Descent (Full Batch) ---")
+        print("\n--- Experiment: Ballistic Gradient Descent (Two-Tier) ---")
         print("Simulating physical ball drop on loss landscape...")
-        # Full Batch for consistent landscape
-        train_loader, test_loader = get_dataloaders(batch_size=60000)
+        print("Using mini-batch for ground updates, full-batch for collision detection")
+        
+        # Mini-batch for efficient ground updates
+        train_loader, test_loader = get_dataloaders(batch_size=128)
+        
+        # Load full training data for accurate collision detection
+        print("Loading full training dataset for collision detection...")
+        full_train_data = get_full_train_data()
+        print(f"Full training data loaded: {full_train_data[0].shape}")
+        
         model = SimpleMLP()
         # Physics Parameters
         optimizer = BallisticOptimizer(model.parameters(), 
@@ -65,8 +73,11 @@ def run_experiment(experiment_name, device):
                                      gravity=0.001,
                                      dt=1.0,
                                      max_air_steps=100,
+                                     max_bisection_iters=10,
+                                     collision_tol=1e-3,
                                      debug=True)
-        train_experiment("Ballistic", model, optimizer, train_loader, test_loader, epochs=50, device=device)
+        train_experiment("Ballistic", model, optimizer, train_loader, test_loader, 
+                        epochs=50, device=device, full_train_data=full_train_data)
 
     else:
         print(f"Unknown experiment: {experiment_name}")

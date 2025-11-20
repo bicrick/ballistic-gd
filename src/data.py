@@ -56,6 +56,38 @@ def get_dataloaders(batch_size, data_dir='./data'):
 
     return train_loader, test_loader
 
+def get_full_train_data(data_dir='./data'):
+    """
+    Returns the entire training dataset as a single batch for accurate loss computation.
+    Used by ballistic optimizer for collision detection.
+    
+    Returns:
+        tuple: (full_data_tensor, full_labels_tensor)
+    """
+    transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize((0.1307,), (0.3081,))
+    ])
+    
+    train_dataset = datasets.MNIST(
+        root=data_dir, 
+        train=True, 
+        download=True, 
+        transform=transform
+    )
+    
+    # Load entire dataset into memory
+    full_loader = DataLoader(
+        dataset=train_dataset,
+        batch_size=len(train_dataset),
+        shuffle=False
+    )
+    
+    # Get the full batch
+    full_data, full_labels = next(iter(full_loader))
+    
+    return full_data, full_labels
+
 if __name__ == "__main__":
     # Test the data loading
     print("Testing data loader...")

@@ -4,11 +4,16 @@ import time
 from tqdm import tqdm
 from torch.utils.tensorboard import SummaryWriter
 
-def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, writer):
+def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, writer, 
+                    full_train_data=None):
     model.train()
     running_loss = 0.0
     correct = 0
     total = 0
+    
+    # Check if optimizer needs collision closure (for ballistic optimizer)
+    needs_collision_closure = hasattr(optimizer, 'requires_collision_closure') and \
+                              optimizer.requires_collision_closure
     
     pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}", unit="batch")
     
@@ -18,7 +23,8 @@ def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, wr
         # Capture output for metrics
         output_holder = {}
         
-        def closure():
+        # Ground closure: uses mini-batch for efficient gradient updates
+        def ground_closure():
             optimizer.zero_grad()
             out = model(data)
             loss = criterion(out, target)
@@ -26,13 +32,35 @@ def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, wr
             
             # Capture the first forward pass output for metrics
             if 'out' not in output_holder:
-                output_holder['out'] = out.detach() # Detach to save memory?
+                output_holder['out'] = out.detach()
                 
             return loss
         
+        # Collision closure: uses full batch for accurate collision detection
+        collision_closure = None
+        if needs_collision_closure and full_train_data is not None:
+            full_data, full_target = full_train_data
+            full_data = full_data.to(device)
+            full_target = full_target.to(device)
+            
+            def collision_closure():
+                # No gradient computation needed for collision detection
+                with torch.no_grad():
+                    out = model(full_data)
+                    loss = criterion(out, full_target)
+                return loss
+        
         # Update weights
-        # Note: optimizer.step() returns the loss from the closure
-        loss = optimizer.step(closure)
+        if needs_collision_closure:
+            loss = optimizer.step(ground_closure, collision_closure)
+        else:
+            loss = optimizer.step(ground_closure)
+        
+        # Ensure we always have metrics by evaluating on mini-batch if not captured
+        if 'out' not in output_holder:
+            with torch.no_grad():
+                output = model(data)
+                output_holder['out'] = output
         
         # Retrieve captured output
         output = output_holder['out']
@@ -87,7 +115,8 @@ def evaluate(model, test_loader, criterion, device):
     
     return avg_loss, accuracy
 
-def train_experiment(experiment_name, model, optimizer, train_loader, test_loader, epochs=5, device='cpu'):
+def train_experiment(experiment_name, model, optimizer, train_loader, test_loader, epochs=5, 
+                     device='cpu', full_train_data=None):
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     writer = SummaryWriter(f'runs/{experiment_name}/{timestamp}')
     criterion = nn.CrossEntropyLoss()
@@ -100,7 +129,8 @@ def train_experiment(experiment_name, model, optimizer, train_loader, test_loade
     start_time = time.time()
     
     for epoch in range(epochs):
-        train_loss, train_acc = train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, writer)
+        train_loss, train_acc = train_one_epoch(model, train_loader, optimizer, criterion, 
+                                               device, epoch, writer, full_train_data)
         test_loss, test_acc = evaluate(model, test_loader, criterion, device)
         
         # Log epoch-level metrics
