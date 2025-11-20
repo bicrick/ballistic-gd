@@ -5,7 +5,7 @@ from tqdm import tqdm
 from torch.utils.tensorboard import SummaryWriter
 
 def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, writer, 
-                    full_train_data=None):
+                    collision_data=None):
     model.train()
     running_loss = 0.0
     correct = 0
@@ -36,18 +36,18 @@ def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, wr
                 
             return loss
         
-        # Collision closure: uses full batch for accurate collision detection
+        # Collision closure: uses subset for collision detection
         collision_closure = None
-        if needs_collision_closure and full_train_data is not None:
-            full_data, full_target = full_train_data
-            full_data = full_data.to(device)
-            full_target = full_target.to(device)
+        if needs_collision_closure and collision_data is not None:
+            collision_data_batch, collision_target = collision_data
+            collision_data_batch = collision_data_batch.to(device)
+            collision_target = collision_target.to(device)
             
             def collision_closure():
                 # No gradient computation needed for collision detection
                 with torch.no_grad():
-                    out = model(full_data)
-                    loss = criterion(out, full_target)
+                    out = model(collision_data_batch)
+                    loss = criterion(out, collision_target)
                 return loss
         
         # Update weights
@@ -116,7 +116,7 @@ def evaluate(model, test_loader, criterion, device):
     return avg_loss, accuracy
 
 def train_experiment(experiment_name, model, optimizer, train_loader, test_loader, epochs=5, 
-                     device='cpu', full_train_data=None, early_stop_acc=99.95):
+                     device='cpu', collision_data=None, early_stop_acc=99.95, hparams=None):
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     writer = SummaryWriter(f'runs/{experiment_name}/{timestamp}')
     criterion = nn.CrossEntropyLoss()
@@ -125,13 +125,20 @@ def train_experiment(experiment_name, model, optimizer, train_loader, test_loade
     print(f"Device: {device}")
     print(f"Early stopping enabled: will stop if train accuracy >= {early_stop_acc:.2f}%")
     
+    # Log hyperparameters as text
+    if hparams is not None:
+        hparam_text = "\n".join([f"{k}: {v}" for k, v in hparams.items()])
+        writer.add_text('Hyperparameters', hparam_text, 0)
+        print(f"\nHyperparameters:")
+        print(hparam_text)
+    
     model.to(device)
     
     start_time = time.time()
     
     for epoch in range(epochs):
         train_loss, train_acc = train_one_epoch(model, train_loader, optimizer, criterion, 
-                                               device, epoch, writer, full_train_data)
+                                               device, epoch, writer, collision_data)
         test_loss, test_acc = evaluate(model, test_loader, criterion, device)
         
         # Log epoch-level metrics
@@ -153,7 +160,21 @@ def train_experiment(experiment_name, model, optimizer, train_loader, test_loade
             print(f"Final test accuracy: {test_acc:.2f}%")
             print(f"{'='*60}\n")
             break
-        
+    
+    # Log final metrics with hyperparameters for TensorBoard hparams dashboard
+    if hparams is not None:
+        writer.add_hparams(
+            hparams,
+            {
+                'hparam/final_train_acc': train_acc,
+                'hparam/final_test_acc': test_acc,
+                'hparam/final_train_loss': train_loss,
+                'hparam/final_test_loss': test_loss,
+                'hparam/epochs_completed': epoch + 1,
+                'hparam/total_time_sec': time.time() - start_time
+            }
+        )
+    
     writer.close()
     
     total_time = time.time() - start_time

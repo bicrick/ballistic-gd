@@ -1,7 +1,7 @@
 import argparse
 import torch
 import torch.optim as optim
-from src.data import get_dataloaders, get_full_train_data
+from src.data import get_dataloaders, get_full_train_data, get_collision_subset
 from src.model import SimpleMLP
 from src.train import train_experiment
 from src.optimizers import SkeletonOptimizer, BallisticOptimizer
@@ -17,9 +17,9 @@ def get_device():
         print("Using CPU")
         return torch.device("cpu")
 
-def run_experiment(experiment_name, device):
+def run_experiment(experiment_name, device, collision_pct=5.0):
     # Configuration Defaults
-    EPOCHS_DEFAULT = 5
+    EPOCHS_MAX = 50  # Maximum epochs, will early stop at 99.95% train acc
     LR = 0.01
     BATCH_SIZE = 64
     
@@ -28,21 +28,43 @@ def run_experiment(experiment_name, device):
         train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
         model = SimpleMLP()
         optimizer = optim.SGD(model.parameters(), lr=LR)
-        train_experiment("SGD_Minibatch", model, optimizer, train_loader, test_loader, epochs=EPOCHS_DEFAULT, device=device)
+        hparams = {
+            'optimizer': 'SGD',
+            'learning_rate': LR,
+            'batch_size': BATCH_SIZE,
+            'max_epochs': EPOCHS_MAX
+        }
+        train_experiment("SGD_Minibatch", model, optimizer, train_loader, test_loader, 
+                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
 
     elif experiment_name == "SGD_Momentum":
         print("\n--- Experiment: SGD with Momentum ---")
         train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
         model = SimpleMLP()
         optimizer = optim.SGD(model.parameters(), lr=LR, momentum=0.9)
-        train_experiment("SGD_Momentum", model, optimizer, train_loader, test_loader, epochs=EPOCHS_DEFAULT, device=device)
+        hparams = {
+            'optimizer': 'SGD_Momentum',
+            'learning_rate': LR,
+            'momentum': 0.9,
+            'batch_size': BATCH_SIZE,
+            'max_epochs': EPOCHS_MAX
+        }
+        train_experiment("SGD_Momentum", model, optimizer, train_loader, test_loader, 
+                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
 
     elif experiment_name == "Adam":
         print("\n--- Experiment: Adam ---")
         train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
         model = SimpleMLP()
         optimizer = optim.Adam(model.parameters(), lr=1e-3) 
-        train_experiment("Adam", model, optimizer, train_loader, test_loader, epochs=EPOCHS_DEFAULT, device=device)
+        hparams = {
+            'optimizer': 'Adam',
+            'learning_rate': 1e-3,
+            'batch_size': BATCH_SIZE,
+            'max_epochs': EPOCHS_MAX
+        }
+        train_experiment("Adam", model, optimizer, train_loader, test_loader, 
+                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
 
     elif experiment_name == "Custom_Skeleton":
         print("\n--- Experiment: Custom Skeleton Optimizer ---")
@@ -50,42 +72,86 @@ def run_experiment(experiment_name, device):
         train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
         model = SimpleMLP()
         optimizer = SkeletonOptimizer(model.parameters(), lr=LR)
-        train_experiment("Custom_Skeleton", model, optimizer, train_loader, test_loader, epochs=EPOCHS_DEFAULT, device=device)
+        hparams = {
+            'optimizer': 'Custom_Skeleton',
+            'learning_rate': LR,
+            'batch_size': BATCH_SIZE,
+            'max_epochs': EPOCHS_MAX
+        }
+        train_experiment("Custom_Skeleton", model, optimizer, train_loader, test_loader, 
+                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
     
     elif experiment_name == "Adam_Extended":
-        print("\n--- Experiment: Adam (Extended - 50 epochs for comparison) ---")
-        print("Same batch size and epochs as Ballistic for fair comparison")
+        print("\n--- Experiment: Adam (Extended) ---")
+        print("Same batch size and max epochs as Ballistic for fair comparison")
         train_loader, test_loader = get_dataloaders(batch_size=128)
         model = SimpleMLP()
         optimizer = optim.Adam(model.parameters(), lr=1e-3) 
-        train_experiment("Adam_Extended", model, optimizer, train_loader, test_loader, epochs=50, device=device)
+        hparams = {
+            'optimizer': 'Adam',
+            'learning_rate': 1e-3,
+            'batch_size': 128,
+            'max_epochs': EPOCHS_MAX
+        }
+        train_experiment("Adam_Extended", model, optimizer, train_loader, test_loader, 
+                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
     
     elif experiment_name == "Ballistic":
         print("\n--- Experiment: Ballistic Gradient Descent (Two-Tier) ---")
         print("Simulating physical ball drop on loss landscape...")
-        print("Using mini-batch for ground updates, full-batch for collision detection")
+        print("Using mini-batch for ground updates, subset for collision detection")
+        print("Note: Using same LR and batch size as Adam for fair comparison")
+        
+        # Match Adam's settings for fair comparison
+        adam_lr = 1e-3
+        adam_batch_size = 64
         
         # Mini-batch for efficient ground updates
-        train_loader, test_loader = get_dataloaders(batch_size=128)
+        train_loader, test_loader = get_dataloaders(batch_size=adam_batch_size)
         
-        # Load full training data for accurate collision detection
-        print("Loading full training dataset for collision detection...")
-        full_train_data = get_full_train_data()
-        print(f"Full training data loaded: {full_train_data[0].shape}")
+        # Load collision detection subset
+        print(f"Loading {collision_pct}% of training data for collision detection...")
+        collision_data = get_collision_subset(subset_pct=collision_pct)
+        print(f"Collision data loaded: {collision_data[0].shape}")
         
         model = SimpleMLP()
-        # Physics Parameters
+        # Physics Parameters (matching Adam's LR)
+        lr = adam_lr
+        momentum = 0.9  # For velocity physics
+        gravity = 0.001
+        dt = 1.0
+        max_air_steps = 100
+        max_bisection_iters = 10
+        collision_tol = 1e-3
+        
         optimizer = BallisticOptimizer(model.parameters(), 
-                                     lr=0.01,
-                                     momentum=0.9,
-                                     gravity=0.001,
-                                     dt=1.0,
-                                     max_air_steps=100,
-                                     max_bisection_iters=10,
-                                     collision_tol=1e-3,
-                                     debug=False)  # Turn off debug for cleaner comparison
+                                     lr=lr,
+                                     momentum=momentum,
+                                     gravity=gravity,
+                                     dt=dt,
+                                     max_air_steps=max_air_steps,
+                                     max_bisection_iters=max_bisection_iters,
+                                     collision_tol=collision_tol,
+                                     collision_subset_pct=collision_pct,
+                                     debug=True)  # Debug enabled
+        
+        hparams = {
+            'optimizer': 'Ballistic',
+            'learning_rate': lr,
+            'momentum': momentum,
+            'gravity': gravity,
+            'dt': dt,
+            'batch_size': adam_batch_size,
+            'collision_pct': collision_pct,
+            'collision_samples': collision_data[0].shape[0],
+            'max_air_steps': max_air_steps,
+            'max_bisection_iters': max_bisection_iters,
+            'collision_tol': collision_tol,
+            'max_epochs': EPOCHS_MAX
+        }
+        
         train_experiment("Ballistic", model, optimizer, train_loader, test_loader, 
-                        epochs=50, device=device, full_train_data=full_train_data)
+                        epochs=EPOCHS_MAX, device=device, collision_data=collision_data, hparams=hparams)
 
     else:
         print(f"Unknown experiment: {experiment_name}")
@@ -95,6 +161,8 @@ def main():
     parser.add_argument('--run', type=str, nargs='+', 
                         help='List of experiments to run. Options: SGD_Minibatch, SGD_Momentum, Adam, Custom_Skeleton, Ballistic')
     parser.add_argument('--all', action='store_true', help='Run all experiments')
+    parser.add_argument('--collision-pct', type=float, default=5.0,
+                        help='Percentage of training data to use for collision detection (default: 5.0)')
     
     args = parser.parse_args()
     device = get_device()
@@ -117,7 +185,7 @@ def main():
     
     for exp in experiments:
         if exp in all_experiments:
-            run_experiment(exp, device)
+            run_experiment(exp, device, collision_pct=args.collision_pct)
         else:
             print(f"Skipping unknown experiment: {exp}")
 

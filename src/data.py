@@ -88,6 +88,56 @@ def get_full_train_data(data_dir='./data'):
     
     return full_data, full_labels
 
+def get_collision_subset(subset_pct=100.0, data_dir='./data', seed=42):
+    """
+    Returns a subset of the training dataset for collision detection.
+    
+    Args:
+        subset_pct (float): Percentage of training data to use (0-100)
+        data_dir (str): Directory to store the dataset
+        seed (int): Random seed for reproducibility
+        
+    Returns:
+        tuple: (subset_data_tensor, subset_labels_tensor)
+    """
+    if subset_pct >= 100.0:
+        return get_full_train_data(data_dir)
+    
+    transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize((0.1307,), (0.3081,))
+    ])
+    
+    train_dataset = datasets.MNIST(
+        root=data_dir, 
+        train=True, 
+        download=True, 
+        transform=transform
+    )
+    
+    # Calculate subset size
+    total_size = len(train_dataset)
+    subset_size = int(total_size * subset_pct / 100.0)
+    
+    # Create random subset using torch.utils.data.Subset
+    torch.manual_seed(seed)
+    indices = torch.randperm(total_size)[:subset_size].tolist()
+    subset_dataset = torch.utils.data.Subset(train_dataset, indices)
+    
+    # Load subset into memory
+    subset_loader = DataLoader(
+        dataset=subset_dataset,
+        batch_size=len(subset_dataset),
+        shuffle=False
+    )
+    
+    # Get the subset batch
+    subset_data, subset_labels = next(iter(subset_loader))
+    
+    print(f"Collision detection subset: {subset_size}/{total_size} samples ({subset_pct:.1f}%)")
+    
+    return subset_data, subset_labels
+
 if __name__ == "__main__":
     # Test the data loading
     print("Testing data loader...")

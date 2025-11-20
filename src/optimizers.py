@@ -73,10 +73,10 @@ class BallisticOptimizer(Optimizer):
     - "Fast-Forward": If flying, we simulate multiple steps to find the landing spot immediately.
     """
     def __init__(self, params, lr=1e-3, momentum=0.9, gravity=0.001, dt=1.0, max_air_steps=20, 
-                 max_bisection_iters=10, collision_tol=1e-3, debug=True):
+                 max_bisection_iters=10, collision_tol=1e-3, collision_subset_pct=100.0, debug=True):
         defaults = dict(lr=lr, momentum=momentum, gravity=gravity, dt=dt, 
                        max_air_steps=max_air_steps, max_bisection_iters=max_bisection_iters,
-                       collision_tol=collision_tol, debug=debug)
+                       collision_tol=collision_tol, collision_subset_pct=collision_subset_pct, debug=debug)
         super(BallisticOptimizer, self).__init__(params, defaults)
         
         # Flag for training loop to know we need collision closure

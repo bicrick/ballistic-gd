@@ -40,4 +40,5 @@ Thumbs.db
 
 # Logs and runs
 *.log
+runs/
 
