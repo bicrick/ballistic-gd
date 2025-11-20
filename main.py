@@ -52,6 +52,14 @@ def run_experiment(experiment_name, device):
         optimizer = SkeletonOptimizer(model.parameters(), lr=LR)
         train_experiment("Custom_Skeleton", model, optimizer, train_loader, test_loader, epochs=EPOCHS_DEFAULT, device=device)
     
+    elif experiment_name == "Adam_Extended":
+        print("\n--- Experiment: Adam (Extended - 50 epochs for comparison) ---")
+        print("Same batch size and epochs as Ballistic for fair comparison")
+        train_loader, test_loader = get_dataloaders(batch_size=128)
+        model = SimpleMLP()
+        optimizer = optim.Adam(model.parameters(), lr=1e-3) 
+        train_experiment("Adam_Extended", model, optimizer, train_loader, test_loader, epochs=50, device=device)
+    
     elif experiment_name == "Ballistic":
         print("\n--- Experiment: Ballistic Gradient Descent (Two-Tier) ---")
         print("Simulating physical ball drop on loss landscape...")
@@ -75,7 +83,7 @@ def run_experiment(experiment_name, device):
                                      max_air_steps=100,
                                      max_bisection_iters=10,
                                      collision_tol=1e-3,
-                                     debug=True)
+                                     debug=False)  # Turn off debug for cleaner comparison
         train_experiment("Ballistic", model, optimizer, train_loader, test_loader, 
                         epochs=50, device=device, full_train_data=full_train_data)
 
@@ -94,7 +102,7 @@ def main():
     experiments = []
     
     # Define all available experiments
-    all_experiments = ["SGD_Minibatch", "SGD_Momentum", "Adam", "Custom_Skeleton", "Ballistic"]
+    all_experiments = ["SGD_Minibatch", "SGD_Momentum", "Adam", "Adam_Extended", "Custom_Skeleton", "Ballistic"]
     
     if args.all:
         experiments = all_experiments

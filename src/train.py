@@ -116,13 +116,14 @@ def evaluate(model, test_loader, criterion, device):
     return avg_loss, accuracy
 
 def train_experiment(experiment_name, model, optimizer, train_loader, test_loader, epochs=5, 
-                     device='cpu', full_train_data=None):
+                     device='cpu', full_train_data=None, early_stop_acc=99.95):
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     writer = SummaryWriter(f'runs/{experiment_name}/{timestamp}')
     criterion = nn.CrossEntropyLoss()
     
     print(f"\nStarting experiment: {experiment_name}")
     print(f"Device: {device}")
+    print(f"Early stopping enabled: will stop if train accuracy >= {early_stop_acc:.2f}%")
     
     model.to(device)
     
@@ -142,5 +143,18 @@ def train_experiment(experiment_name, model, optimizer, train_loader, test_loade
         
         print(f"Epoch {epoch+1}/{epochs} - Train Loss: {train_loss:.4f} - Train Acc: {train_acc:.2f}% - Test Acc: {test_acc:.2f}%")
         
+        # Early stopping check
+        if train_acc >= early_stop_acc:
+            elapsed_time = time.time() - start_time
+            print(f"\n{'='*60}")
+            print(f"EARLY STOPPING: Training accuracy reached {train_acc:.2f}%")
+            print(f"Stopped at epoch {epoch+1}/{epochs}")
+            print(f"Total training time: {elapsed_time:.2f} seconds")
+            print(f"Final test accuracy: {test_acc:.2f}%")
+            print(f"{'='*60}\n")
+            break
+        
     writer.close()
-    print(f"Experiment {experiment_name} completed.")
+    
+    total_time = time.time() - start_time
+    print(f"Experiment {experiment_name} completed in {total_time:.2f} seconds.")
