@@ -59,14 +59,13 @@ def run_experiment(experiment_name, device):
         train_loader, test_loader = get_dataloaders(batch_size=60000)
         model = SimpleMLP()
         # Physics Parameters
-        # drop_height: Start reasonably above 2.3 (approx initial loss for random weights)
         optimizer = BallisticOptimizer(model.parameters(), 
-                                     drop_height=2.5, 
-                                     gravity=5.0,     # Lower gravity for more 'float' time
-                                     elasticity=0.6,  # Lose energy on bounce
-                                     dt=0.05,         # Simulation step size
+                                     lr=0.01,
+                                     momentum=0.9,
+                                     gravity=0.001,
+                                     dt=1.0,
                                      debug=True)
-        train_experiment("Ballistic", model, optimizer, train_loader, test_loader, epochs=10, device=device)
+        train_experiment("Ballistic", model, optimizer, train_loader, test_loader, epochs=50, device=device)
 
     else:
         print(f"Unknown experiment: {experiment_name}")

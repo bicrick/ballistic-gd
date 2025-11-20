@@ -63,293 +63,135 @@ class SkeletonOptimizer(Optimizer):
 
 class BallisticOptimizer(Optimizer):
     """
-    Ballistic Gradient Descent Optimizer.
-    Simulates a ball dropping onto the loss landscape.
+    Ballistic SGD Optimizer (Rolling & Flying Stick).
     
-    Event-Driven: One step() call advances the simulation until the NEXT collision.
-    
-    State:
-    - h: Height of the ball above the loss=0 plane.
-    - v_h: Vertical velocity.
-    - v_theta: Horizontal velocity (parameter updates).
+    Physics Analog:
+    - "Rolling": Standard SGD Momentum on the surface.
+    - "Flying": If the ground drops away (Cliff) or we jump (Ramp), we detach.
+    - "Landing": Inelastic collision. We crash into the ground and immediately 
+      resume rolling, matching the slope's vertical velocity.
+    - "Fast-Forward": If flying, we simulate multiple steps to find the landing spot immediately.
     """
-    def __init__(self, params, gravity=9.8, elasticity=0.8, drop_height=1.0, 
-                 dt=0.01, solver_steps=10, debug=True):
-        defaults = dict(
-            gravity=gravity, 
-            elasticity=elasticity, 
-            drop_height=drop_height,
-            dt=dt,
-            solver_steps=solver_steps,
-            debug=debug
-        )
+    def __init__(self, params, lr=1e-3, momentum=0.9, gravity=0.001, dt=1.0, max_air_steps=20, debug=True):
+        defaults = dict(lr=lr, momentum=momentum, gravity=gravity, dt=dt, 
+                       max_air_steps=max_air_steps, debug=debug)
         super(BallisticOptimizer, self).__init__(params, defaults)
         
-        # Global physical state (scalars)
-        self.h = None  # Will initialize on first step
+        self.h = None
         self.v_h = 0.0
+        self.prev_loss = None
+        self.flying = False
+
+    def step(self, closure):
+        if closure is None:
+            raise RuntimeError("BallisticOptimizer requires closure")
+
+        # 1. Get Current Surface Height (Loss)
+        loss = closure()
+        loss_val = loss.item()
         
-        # Initialize velocity state for parameters
-        for group in self.param_groups:
+        group = self.param_groups[0]
+        lr = group['lr']
+        mu = group['momentum']
+        g = group['gravity']
+        dt = group['dt']
+        max_air_steps = group['max_air_steps']
+        debug = group['debug']
+        
+        # --- Initialization ---
+        if self.h is None:
+            self.h = loss_val
+            self.prev_loss = loss_val
+            # Initialize horizontal velocity (momentum buffer)
             for p in group['params']:
                 state = self.state[p]
                 if 'velocity' not in state:
                     state['velocity'] = torch.zeros_like(p.data)
+            if debug: print(f"[INIT] Ballistic Optimizer at h={self.h:.4f}")
+            return loss
 
-    def _get_total_kinetic_energy(self):
-        ke_theta = 0.0
-        for group in self.param_groups:
-            for p in group['params']:
-                v = self.state[p]['velocity']
-                ke_theta += torch.sum(v**2).item()
+        # --- 2. Update Horizontal Velocity (Force Application) ---
+        # We only apply gradient forces if we are GROUNDED.
         
-        ke_h = self.v_h**2
-        return 0.5 * (ke_theta + ke_h)
-
-    def step(self, closure):
-        """
-        Performs a single optimization step using Ballistic physics.
-        Requires a closure that calculates loss.
-        
-        This function runs a loop simulating 'dt' steps until a collision occurs.
-        """
-        if closure is None:
-            raise RuntimeError("BallisticOptimizer requires a closure that returns the loss")
-
-        group = self.param_groups[0]
-        g = group['gravity']
-        e = group['elasticity']
-        dt = group['dt']
-        solver_steps = group['solver_steps']
-        debug = group['debug']
-
-        # 1. Calculate current loss L(0)
-        # Note: closure() already calls backward(), so we don't need to call it again
-        loss = closure()
-        loss_val = loss.item()
-        
-        # Initialize height if first step
-        if self.h is None:
-            self.h = loss_val + group['drop_height']
-            if debug:
-                print(f"\n[INIT] Ballistic Optimizer. Drop Height: {self.h:.4f} (Surface: {loss_val:.4f})")
-                
-            # Optimization: First drop can be analytical!
-            # We know v_theta = 0, so Loss is constant during fall.
-            # Time to impact: h(t) = h_0 - 0.5*g*t^2 = Loss
-            # 0.5*g*t^2 = h_0 - Loss
-            # t = sqrt(2*(h_0 - Loss)/g)
-            
-            delta_h = self.h - loss_val
-            if delta_h > 0:
-                t_drop = math.sqrt(2 * delta_h / g)
-                # Advance state to impact
-                self.v_h = -g * t_drop
-                self.h = loss_val
-                if debug:
-                    print(f"[INIT] Jumping to impact at t={t_drop:.4f}, v_h={self.v_h:.4f}")
-                
-                # Now we are AT the surface (or epsilon above).
-                # We need to trigger the bounce logic.
-                # But the rest of the function expects to FIND a collision.
-                # Let's just set state and let the collision check immediately trigger?
-                # Or handle bounce explicitly here?
-                # Explicit bounce is cleaner for this special case.
-                
-                # Compute bounce
-                # Note: closure() already calls zero_grad() and backward() internally
-                loss_final = closure()
-                
-                # Reflection Logic (shared code, should refactor)
-                self._reflect_velocity(loss_final, e)
-                
-                # Return immediately after first bounce?
-                # Yes, "One step = One collision"
-                return loss
-
-        # Safety reset if we somehow clipped through floor
-        if self.h < loss_val:
-            if debug:
-                print(f"[WARN] Tunneling detected at start of step! h={self.h:.6f} < Loss={loss_val:.6f}")
-            self.h = loss_val + 1e-4
-            self.v_h = abs(self.v_h) * e # Bounce up if we were underground
-        
-        # Collect all params and velocities into flat lists/tensors for easier math
-        params = []
-        velocities = []
-        grads = []
-        
-        for grp in self.param_groups:
-            for p in grp['params']:
-                if p.grad is None: continue
-                params.append(p)
-                vel = self.state[p]['velocity']
-                # Ensure velocity is on same device as parameter
-                if vel.device != p.device:
-                    vel = vel.to(p.device)
-                    self.state[p]['velocity'] = vel
-                velocities.append(vel)
-                grads.append(p.grad)
-
-        # --- Event-Driven Simulation Loop ---
-        total_flight_time = 0.0
-        max_flight_time = 2.0 # Safety break
-        collision_occurred = False
-        
-        if debug: print(f"\n--- Simulation Loop Start (h={self.h:.4f}) ---")
-        
-        while not collision_occurred:
-            # Check safety break
-            if total_flight_time > max_flight_time:
-                if debug: print(f"[WARN] Max flight time exceeded! Forcing return.")
-                break
-            
-            # Snapshot start of micro-step
-            h_0 = self.h
-            v_h0 = self.v_h
-            
-            # Helper to compute collision function f(t) = h(t) - L(theta(t))
-            def evaluate_collision(t):
-                # Predict H(t)
-                h_t = h_0 + v_h0 * t - 0.5 * g * (t**2)
-                v_h_t = v_h0 - g * t
-                
-                # Predict Theta(t) temporarily
-                with torch.no_grad():
-                    for i, p in enumerate(params):
-                        p.add_(velocities[i], alpha=t)
-                
-                # Calculate Loss at Theta(t)
-                # Note: closure() already calls zero_grad() and backward() internally
-                loss_t = closure()
-                l_t = loss_t.item()
-                
-                # Calculate directional derivative: grad_L . v_theta
-                # f'(t) = v_h(t) - (grad_L . v_theta)
-                dot_prod = 0.0
-                for i, p in enumerate(params):
-                    if p.grad is not None:
-                        dot_prod += torch.sum(p.grad * velocities[i]).item()
-                
-                f_t = h_t - l_t
-                f_prime_t = v_h_t - dot_prod
-                
-                # Revert parameter positions
-                with torch.no_grad():
-                    for i, p in enumerate(params):
-                        p.add_(velocities[i], alpha=-t)
-                        
-                return f_t, f_prime_t, h_t, l_t, v_h_t
-
-            # --- Collision Detection ---
-            t_collision = None
-            
-            # Check Midpoint & Endpoint
-            f_mid, _, _, _, _ = evaluate_collision(dt * 0.5)
-            f_dt, _, _, _, _ = evaluate_collision(dt)
-            
-            solver_guess = None
-            
-            if f_mid < 0:
-                 solver_guess = dt * 0.25
-                 # if debug: print(f"  [Sub-step] Midpoint potential collision")
-            elif f_dt < 0: 
-                solver_guess = dt * 0.75
-                # if debug: print(f"  [Sub-step] Endpoint potential collision")
-                
-            if solver_guess is not None:
-                # Run Newton Solver
-                t_curr = solver_guess
-                for step_i in range(solver_steps):
-                    f_val, f_prime, _, _, _ = evaluate_collision(t_curr)
-                    
-                    if abs(f_val) < 1e-4:
-                        break
-                    if abs(f_prime) < 1e-6: 
-                        break
-                        
-                    t_new = t_curr - f_val / f_prime
-                    t_new = max(0.0001, min(dt, t_new))
-                    
-                    if abs(t_new - t_curr) < 1e-5:
-                        t_curr = t_new
-                        break
-                    t_curr = t_new
-                
-                t_collision = t_curr
-                collision_occurred = True
-                if debug: print(f"[EVENT] Collision at t={t_collision:.6f} (Flight: {total_flight_time + t_collision:.4f}s)")
-
-            # --- Advance State ---
-            step_dt = t_collision if collision_occurred else dt
-            
-            # Move parameters
+        if not self.flying:
             with torch.no_grad():
-                for i, p in enumerate(params):
-                    p.add_(velocities[i], alpha=step_dt)
+                for p in group['params']:
+                    if p.grad is None: continue
+                    d_p = p.grad.data
+                    state = self.state[p]
+                    
+                    buf = state['velocity']
+                    # SGD Momentum: v = mu * v - lr * grad
+                    buf.mul_(mu).add_(d_p, alpha=-lr)
+        
+        # --- 3. Physics Simulation Loop (Fast-Forward Flight) ---
+        # We run a loop to allow the ball to fly multiple steps in one 'epoch'
+        
+        steps_simulated = 0
+        landed = False
+        
+        while steps_simulated < max_air_steps:
+            steps_simulated += 1
             
-            # Update Physics State
-            self.h = h_0 + v_h0 * step_dt - 0.5 * g * (step_dt**2)
-            self.v_h = v_h0 - g * step_dt
-            
-            total_flight_time += step_dt
-            
-            if collision_occurred:
-                # Handle Reflection & Break
-                # Get fresh gradients at impact
-                # Note: closure() already calls zero_grad() and backward() internally
-                loss_final = closure()
-                
-                self._reflect_velocity(loss_final, e)
-                break # Exit loop, step complete
-            
-            # If no collision, loop continues to next dt tick
+            # 3a. Move Parameters (Kinematics)
+            # x_new = x + v_horizontal * dt
+            with torch.no_grad():
+                for p in group['params']:
+                    state = self.state[p]
+                    p.add_(state['velocity']) 
 
-        return loss
+            # 3b. Predict Vertical Physics (Ballistic Arc)
+            # h_pred = h + v_h * dt - 0.5 * g * dt^2
+            h_pred = self.h + self.v_h * dt - 0.5 * g * (dt ** 2)
+            v_h_pred = self.v_h - g * dt 
 
-    def _reflect_velocity(self, loss_tensor, elasticity):
-        """
-        Updates internal velocity state based on reflection off loss surface.
-        """
-        # Re-gather params and velocities since this is a helper
-        params = []
-        velocities = []
-        for grp in self.param_groups:
-            for p in grp['params']:
-                if p.grad is None: continue
-                params.append(p)
-                vel = self.state[p]['velocity']
-                if vel.device != p.device:
-                    vel = vel.to(p.device)
-                    self.state[p]['velocity'] = vel
-                velocities.append(vel)
+            # 3c. Evaluate New Reality (Costly Step)
+            loss_new = closure()
+            loss_new_val = loss_new.item()
+            
+            # 3d. Collision Logic
+            if h_pred > loss_new_val:
+                # [AIRBORNE]
+                if not self.flying:
+                    if debug: print(f"[TAKEOFF] Ground dropped (L={loss_new_val:.4f} < h={h_pred:.4f})")
                 
-        grad_norm_sq = 0.0
-        for p in params:
-            if p.grad is not None:
-                grad_norm_sq += p.grad.norm().item() ** 2
-        
-        grad_dot_v = 0.0
-        for i, p in enumerate(params):
-            if p.grad is not None:
-                grad_dot_v += torch.sum(p.grad * velocities[i]).item()
-        
-        v_dot_n = -grad_dot_v + self.v_h
-        norm_n_sq = grad_norm_sq + 1.0 
-        
-        factor = (1 + elasticity) * v_dot_n / norm_n_sq
-        
-        # Update Velocities
-        with torch.no_grad():
-            for i, p in enumerate(params):
-                if p.grad is not None:
-                    velocities[i].add_(p.grad, alpha=factor)
-                    self.state[p]['velocity'] = velocities[i]
-        
-        self.v_h -= factor
-        
-        # Lift slightly to prevent sticking
-        self.h += 1e-4
+                self.flying = True
+                self.h = h_pred
+                self.v_h = v_h_pred
+                self.prev_loss = loss_new_val # Track surface
+                
+                # Continue loop to fly further in this same step!
+                # We only break if we hit max_air_steps or land.
+                # if debug: print(f"  [FLY] Step {steps_simulated}, h={self.h:.4f}")
+                
+            else:
+                # [GROUNDED / IMPACT]
+                if self.flying:
+                    if debug: print(f"[LAND] Impact at {loss_new_val:.4f} after {steps_simulated} steps. Resume Rolling.")
+                
+                self.flying = False
+                self.h = loss_new_val
+                landed = True
+                
+                # Update Vertical Velocity to match the slope we just rolled/crashed onto.
+                dh = loss_new_val - self.prev_loss
+                self.v_h = dh / dt
+                self.prev_loss = loss_new_val
+                
+                # Break loop - we are on ground, need Gradients for next move
+                break
+
+            # If we are grounded to start with, we only take ONE step per optimizer step (standard SGD)
+            # Unless we immediately take off.
+            if not self.flying and not landed:
+                 # Standard rolling step complete
+                 # Update vertical velocity for the roll
+                 dh = loss_new_val - self.prev_loss
+                 self.v_h = dh / dt
+                 self.prev_loss = loss_new_val
+                 break
+
+        return loss_new
 
 def optimizer_zero_grad(optimizer):
     for group in optimizer.param_groups:
