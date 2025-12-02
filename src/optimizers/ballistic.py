@@ -1,84 +1,53 @@
+"""
+Ballistic Gradient Descent optimizer with Momentum.
+
+A physics-inspired optimizer that simulates a ball rolling and flying through
+the loss landscape. Uses SGD with momentum when grounded and ballistic physics
+when airborne, creating a coherent physical analog where the same velocity
+drives both states.
+"""
+
 import torch
 from torch.optim import Optimizer
-import math
+from . import register_optimizer
 
-class SkeletonOptimizer(Optimizer):
-    """
-    A skeleton optimizer to serve as a template for physical analog algorithms.
-    Implements a basic SGD step to demonstrate where custom logic should go.
-    """
-    def __init__(self, params, lr=1e-3, momentum=0):
-        if lr < 0.0:
-            raise ValueError("Invalid learning rate: {}".format(lr))
-        if momentum < 0.0:
-            raise ValueError("Invalid momentum value: {}".format(momentum))
-            
-        defaults = dict(lr=lr, momentum=momentum)
-        super(SkeletonOptimizer, self).__init__(params, defaults)
 
-    def step(self, closure=None):
-        """
-        Performs a single optimization step.
-        
-        Args:
-            closure (callable, optional): A closure that reevaluates the model
-                and returns the loss.
-        """
-        loss = None
-        if closure is not None:
-            loss = closure()
-
-        for group in self.param_groups:
-            momentum = group['momentum']
-            lr = group['lr']
-
-            for p in group['params']:
-                if p.grad is None:
-                    continue
-                
-                # Gradients (d_p) can be thought of as "Forces"
-                d_p = p.grad.data
-                
-                # --- PHYSICAL ANALOG LOGIC GOES HERE ---
-                # Example: State often includes velocity (momentum buffer)
-                
-                param_state = self.state[p]
-                
-                # If using momentum, initialize velocity buffer if not present
-                if momentum != 0:
-                    if 'momentum_buffer' not in param_state:
-                        buf = param_state['momentum_buffer'] = torch.clone(d_p).detach()
-                    else:
-                        buf = param_state['momentum_buffer']
-                        # Velocity update: v = m * v + g
-                        buf.mul_(momentum).add_(d_p)
-                    
-                    # Use velocity for update instead of raw gradient
-                    d_p = buf
-
-                # Position update: x = x - lr * force/velocity
-                p.data.add_(d_p, alpha=-lr)
-
-        return loss
-
+@register_optimizer('Ballistic')
 class BallisticOptimizer(Optimizer):
     """
-    Ballistic SGD Optimizer (Rolling & Flying Stick).
+    Ballistic Gradient Descent with Momentum.
     
-    Physics Analog:
-    - "Rolling": Standard SGD Momentum on the surface.
-    - "Flying": If the ground drops away (Cliff) or we jump (Ramp), we detach.
-    - "Landing": Inelastic collision. We crash into the ground and immediately 
-      resume rolling, matching the slope's vertical velocity.
-    - "Fast-Forward": If flying, we simulate multiple steps to find the landing spot immediately.
+    A physically-inspired optimizer that simulates a ball rolling and flying through
+    the loss landscape. Uses SGD with momentum when grounded (on the loss surface)
+    and ballistic physics when airborne.
+    
+    Physical Model:
+    - When grounded: Rolls using momentum-based SGD (velocity accumulates gradients)
+    - When velocity exceeds surface slope: Takes off (becomes airborne)
+    - When airborne: Follows parabolic trajectory under gravity
+    - On landing: Inelastic collision (vertical velocity zeroed, horizontal preserved)
+    
+    The same 'velocity' drives both grounded and airborne motion, making this
+    a coherent physical analog throughout.
+    
+    Args:
+        params (iterable): Iterable of parameters to optimize
+        lr (float, optional): Learning rate for SGD. Default: 0.01
+        momentum (float, optional): Momentum coefficient for velocity accumulation. Default: 0.9
+        gravity (float, optional): Gravity strength for ballistic motion. Default: 0.001
+        dt (float, optional): Time step for physics simulation. Default: 1.0
+        max_air_steps (int, optional): Maximum steps to simulate while flying. Default: 20
+        collision_tol (float, optional): Tolerance for collision detection. Default: 1e-3
+        collision_subset_pct (float, optional): Percentage of data for collision detection. Default: 100.0
+        debug (bool, optional): Enable debug output. Default: True
     """
-    def __init__(self, params, lr=1e-3, momentum=0.9, gravity=0.001, dt=1.0, max_air_steps=20, 
-                 max_bisection_iters=10, collision_tol=1e-3, collision_subset_pct=100.0, 
-                 betas=(0.9, 0.999), eps=1e-8, debug=True):
+    
+    def __init__(self, params, lr=0.01, momentum=0.9, gravity=0.001, dt=1.0, max_air_steps=20, 
+                 collision_tol=1e-3, collision_subset_pct=100.0, debug=True):
         defaults = dict(lr=lr, momentum=momentum, gravity=gravity, dt=dt, 
-                       max_air_steps=max_air_steps, max_bisection_iters=max_bisection_iters,
+                       max_air_steps=max_air_steps,
                        collision_tol=collision_tol, collision_subset_pct=collision_subset_pct,
-                       betas=betas, eps=eps, debug=debug)
+                       debug=debug)
         super(BallisticOptimizer, self).__init__(params, defaults)
         
         # Flag for training loop to know we need collision closure
@@ -88,6 +57,11 @@ class BallisticOptimizer(Optimizer):
         self.v_h = 0.0
         self.prev_loss = None
         self.flying = False
+        self.logger = None  # Optional logger for clean tqdm integration
+    
+    def set_logger(self, logger):
+        """Set a logger for event reporting (used by training loop)."""
+        self.logger = logger
 
     def _solve_collision(self, params_old, params_new, h_old, v_h_old, dt, g, closure, 
                         max_iters, tol, debug):
@@ -131,6 +105,14 @@ class BallisticOptimizer(Optimizer):
                 # Check which side of surface we're on
                 penetration = h_pred_mid - loss_mid
                 
+                # LOG EVERY ITERATION - TEMPORARY DEBUG
+                if debug and self.logger:
+                    self.logger.log('BISECT_ITER', 
+                                  f"Iter {iteration+1}: t={t_mid:.6f}, "
+                                  f"h_pred={h_pred_mid:.6f}, loss={loss_mid:.6f}, "
+                                  f"penetration={penetration:.6f}, tol={tol:.6f}",
+                                  iteration=iteration+1, t=t_mid, penetration=penetration)
+                
                 if penetration > 0:
                     # Still above surface (h_pred > loss), collision is further along
                     t_low = t_mid
@@ -140,13 +122,26 @@ class BallisticOptimizer(Optimizer):
                 
                 # Check convergence
                 if abs(penetration) < tol:
-                    if debug:
-                        print(f"  [BISECT] Converged at t={t_mid:.4f} after {iteration+1} iterations")
+                    if debug and self.logger:
+                        self.logger.log('COLLISION', f"CONVERGED at t={t_mid:.6f} after {iteration+1} iters, penetration={penetration:.6f}",
+                                      t=t_mid, iterations=iteration+1)
                     break
             
             return t_mid
 
     def step(self, closure, collision_closure=None):
+        """
+        Performs a single optimization step.
+        
+        Args:
+            closure (callable): A closure that reevaluates the model and returns the loss
+                (required for Ballistic optimizer)
+            collision_closure (callable, optional): A closure for collision detection.
+                If not provided, uses the main closure.
+        
+        Returns:
+            loss: The loss tensor
+        """
         if closure is None:
             raise RuntimeError("BallisticOptimizer requires closure")
         
@@ -156,11 +151,10 @@ class BallisticOptimizer(Optimizer):
         
         group = self.param_groups[0]
         lr = group['lr']
-        mu = group['momentum']
+        momentum = group['momentum']
         g = group['gravity']
         dt = group['dt']
         max_air_steps = group['max_air_steps']
-        max_bisection_iters = group['max_bisection_iters']
         collision_tol = group['collision_tol']
         debug = group['debug']
         
@@ -171,12 +165,13 @@ class BallisticOptimizer(Optimizer):
             loss_val = loss.item()
             self.h = loss_val
             self.prev_loss = loss_val
-            # Initialize state (Adam state will be initialized on first grounded update)
+            # Initialize state for all parameters
             for p in group['params']:
                 state = self.state[p]
                 if 'velocity' not in state:
                     state['velocity'] = torch.zeros_like(p.data)
-            if debug: print(f"[INIT] Ballistic Optimizer (Adam-based) at h={self.h:.4f}")
+            if debug and self.logger:
+                self.logger.log('INIT', f"Ballistic SGD at h={self.h:.4f}", h=self.h)
             return loss
         
         # --- Compute gradients when grounded ---
@@ -184,40 +179,23 @@ class BallisticOptimizer(Optimizer):
         if not self.flying:
             loss_ground = closure()  # Compute gradients on mini-batch
             
-            # Get Adam hyperparameters
-            beta1, beta2 = group['betas']
-            eps = group['eps']
-            
-            # Update parameters using Adam (when grounded)
+            # Update parameters using SGD with momentum (when grounded)
+            # This is physically meaningful: velocity accumulates gradients like a rolling ball
             with torch.no_grad():
                 for p in group['params']:
-                    if p.grad is None: continue
+                    if p.grad is None: 
+                        continue
+                    
                     grad = p.grad.data
                     state = self.state[p]
+                    velocity = state['velocity']
                     
-                    # Initialize Adam state if needed
-                    if 'step' not in state:
-                        state['step'] = 0
-                        state['exp_avg'] = torch.zeros_like(p.data)  # First moment
-                        state['exp_avg_sq'] = torch.zeros_like(p.data)  # Second moment
+                    # SGD with momentum: velocity accumulates gradients
+                    # velocity = momentum * velocity - lr * gradient
+                    velocity.mul_(momentum).add_(grad, alpha=-lr)
                     
-                    exp_avg = state['exp_avg']
-                    exp_avg_sq = state['exp_avg_sq']
-                    state['step'] += 1
-                    
-                    # Adam update
-                    exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
-                    exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
-                    
-                    # Bias correction
-                    bias_correction1 = 1 - beta1 ** state['step']
-                    bias_correction2 = 1 - beta2 ** state['step']
-                    step_size = lr / bias_correction1
-                    
-                    denom = (exp_avg_sq.sqrt() / math.sqrt(bias_correction2)).add_(eps)
-                    
-                    # Store velocity for ballistic motion (use Adam's effective step)
-                    state['velocity'] = -step_size * exp_avg / denom
+                    # Update parameters
+                    p.data.add_(velocity)
         
         # --- Physics Simulation with Bisection Collision Detection ---
         steps_simulated = 0
@@ -253,8 +231,9 @@ class BallisticOptimizer(Optimizer):
             if penetration > 0:
                 # No collision: we're above the surface (h_pred > loss)
                 if not self.flying:
-                    if debug: 
-                        print(f"[TAKEOFF] Ground dropped (L={loss_new_val:.4f} < h={h_pred:.4f})")
+                    if debug and self.logger: 
+                        self.logger.log('TAKEOFF', f"Ground dropped (L={loss_new_val:.4f} < h={h_pred:.4f})",
+                                      loss=loss_new_val, h_pred=h_pred)
                 
                 self.flying = True
                 self.h = h_pred
@@ -267,17 +246,11 @@ class BallisticOptimizer(Optimizer):
             else:
                 # Collision detected: h_pred <= loss (we penetrated)
                 if self.flying:
-                    # We were flying and hit the ground - find exact collision point
-                    if debug:
-                        print(f"[COLLISION] Penetration detected: h_pred={h_pred:.4f}, loss={loss_new_val:.4f}")
+                    # We were flying and hit the ground - use midpoint approximation
+                    # This avoids expensive bisection while maintaining reasonable accuracy
+                    t_collision = 0.5
                     
-                    # Use bisection to find exact collision point
-                    t_collision = self._solve_collision(
-                        params_old, params_new, h_old, v_h_old, dt, g,
-                        collision_closure, max_bisection_iters, collision_tol, debug
-                    )
-                    
-                    # Move parameters to exact collision point
+                    # Move parameters to midpoint
                     with torch.no_grad():
                         for p_idx, p in enumerate(group['params']):
                             p.data = params_old[p_idx] + t_collision * (params_new[p_idx] - params_old[p_idx])
@@ -290,17 +263,15 @@ class BallisticOptimizer(Optimizer):
                     loss_collision = collision_closure()
                     loss_collision_val = loss_collision.item()
                     
-                    if debug:
-                        print(f"[LAND] Impact at loss={loss_collision_val:.4f} after {steps_simulated} steps")
+                    if debug and self.logger:
+                        self.logger.log('LAND', f"Impact at loss={loss_collision_val:.4f} after {steps_simulated} steps",
+                                      loss=loss_collision_val, steps=steps_simulated)
                     
                     # Land: inelastic collision
                     self.flying = False
                     self.h = loss_collision_val
                     self.prev_loss = loss_collision_val
                     self.v_h = 0.0  # Inelastic collision zeros vertical velocity
-                    
-                    if debug:
-                        print(f"  [LAND_COMPLETE] Will compute fresh gradients on next step")
                     
                     # Return collision loss (from full batch)
                     # Next step() call will be grounded and will compute fresh gradients
@@ -316,18 +287,13 @@ class BallisticOptimizer(Optimizer):
                     self.v_h = dh / dt
                     self.prev_loss = loss_new_val
                     
-                    # Return mini-batch loss (already computed at line 185)
+                    # Return mini-batch loss (already computed above)
                     # This has gradients and is used for training statistics
                     return loss_ground
         
         # Max air steps reached while still flying
-        if debug:
-            print(f"[MAX_AIR] Reached max_air_steps={max_air_steps}, still flying")
+        if debug and self.logger:
+            self.logger.log('MAX_AIR', f"Reached max_air_steps={max_air_steps}, still flying",
+                          max_steps=max_air_steps)
         return loss_new
 
-def optimizer_zero_grad(optimizer):
-    for group in optimizer.param_groups:
-        for p in group['params']:
-            if p.grad is not None:
-                p.grad.detach_()
-                p.grad.zero_()

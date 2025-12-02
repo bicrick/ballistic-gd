@@ -1,12 +1,38 @@
+"""
+Main entry point for running optimizer experiments on MNIST.
+
+This module provides a flexible CLI for running experiments with different optimizers.
+"""
+
 import argparse
-import torch
-import torch.optim as optim
-from src.data import get_dataloaders, get_full_train_data, get_collision_subset
-from src.model import SimpleMLP
-from src.train import train_experiment
-from src.optimizers import SkeletonOptimizer, BallisticOptimizer
+
+# Lazy imports - only load heavy dependencies when needed
+def _lazy_imports():
+    """Import heavy dependencies only when actually running experiments."""
+    global torch, get_dataloaders, get_collision_subset, SimpleMLP, train_experiment
+    import torch as _torch
+    from src.data import get_dataloaders as _get_dataloaders, get_collision_subset as _get_collision_subset
+    from src.model import SimpleMLP as _SimpleMLP
+    from src.train import train_experiment as _train_experiment
+    torch = _torch
+    get_dataloaders = _get_dataloaders
+    get_collision_subset = _get_collision_subset
+    SimpleMLP = _SimpleMLP
+    train_experiment = _train_experiment
+
+# Light imports for CLI
+from src.optimizers import (
+    get_optimizer, 
+    list_available_optimizers, 
+    list_implemented_optimizers,
+    print_optimizer_info
+)
+from src.config import TRAINING_CONFIG, SPECIAL_OPTIMIZERS
+
 
 def get_device():
+    """Detect and return the best available device."""
+    import torch
     if torch.backends.mps.is_available():
         print("Using MPS (Apple Silicon) acceleration")
         return torch.device("mps")
@@ -17,186 +43,233 @@ def get_device():
         print("Using CPU")
         return torch.device("cpu")
 
-def run_experiment(experiment_name, device, collision_pct=5.0):
-    # Configuration Defaults
-    EPOCHS_MAX = 50  # Maximum epochs, will early stop at 99.95% train acc
-    LR = 0.01
-    BATCH_SIZE = 64
-    
-    if experiment_name == "SGD_Minibatch":
-        print("\n--- Experiment: SGD (Mini-batch) ---")
-        train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
-        model = SimpleMLP()
-        optimizer = optim.SGD(model.parameters(), lr=LR)
-        hparams = {
-            'optimizer': 'SGD',
-            'learning_rate': LR,
-            'batch_size': BATCH_SIZE,
-            'max_epochs': EPOCHS_MAX
-        }
-        train_experiment("SGD_Minibatch", model, optimizer, train_loader, test_loader, 
-                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
 
-    elif experiment_name == "SGD_Momentum":
-        print("\n--- Experiment: SGD with Momentum ---")
-        train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
-        model = SimpleMLP()
-        optimizer = optim.SGD(model.parameters(), lr=LR, momentum=0.9)
-        hparams = {
-            'optimizer': 'SGD_Momentum',
-            'learning_rate': LR,
-            'momentum': 0.9,
-            'batch_size': BATCH_SIZE,
-            'max_epochs': EPOCHS_MAX
-        }
-        train_experiment("SGD_Momentum", model, optimizer, train_loader, test_loader, 
-                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
-
-    elif experiment_name == "Adam":
-        print("\n--- Experiment: Adam ---")
-        train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
-        model = SimpleMLP()
-        optimizer = optim.Adam(model.parameters(), lr=1e-3) 
-        hparams = {
-            'optimizer': 'Adam',
-            'learning_rate': 1e-3,
-            'batch_size': BATCH_SIZE,
-            'max_epochs': EPOCHS_MAX
-        }
-        train_experiment("Adam", model, optimizer, train_loader, test_loader, 
-                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
-
-    elif experiment_name == "Custom_Skeleton":
-        print("\n--- Experiment: Custom Skeleton Optimizer ---")
-        print("(Template for implementing physics-based optimizers - currently equivalent to SGD)")
-        train_loader, test_loader = get_dataloaders(batch_size=BATCH_SIZE)
-        model = SimpleMLP()
-        optimizer = SkeletonOptimizer(model.parameters(), lr=LR)
-        hparams = {
-            'optimizer': 'Custom_Skeleton',
-            'learning_rate': LR,
-            'batch_size': BATCH_SIZE,
-            'max_epochs': EPOCHS_MAX
-        }
-        train_experiment("Custom_Skeleton", model, optimizer, train_loader, test_loader, 
-                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
+def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_pct=None, **optimizer_kwargs):
+    """
+    Run a single experiment with the specified optimizer.
     
-    elif experiment_name == "Adam_Extended":
-        print("\n--- Experiment: Adam (Extended) ---")
-        print("Same batch size and max epochs as Ballistic for fair comparison")
-        train_loader, test_loader = get_dataloaders(batch_size=128)
-        model = SimpleMLP()
-        optimizer = optim.Adam(model.parameters(), lr=1e-3) 
-        hparams = {
-            'optimizer': 'Adam',
-            'learning_rate': 1e-3,
-            'batch_size': 128,
-            'max_epochs': EPOCHS_MAX
-        }
-        train_experiment("Adam_Extended", model, optimizer, train_loader, test_loader, 
-                        epochs=EPOCHS_MAX, device=device, hparams=hparams)
+    Args:
+        optimizer_name (str): Name of the optimizer to use
+        device: PyTorch device to run on
+        batch_size (int, optional): Batch size override
+        lr (float, optional): Learning rate override
+        collision_pct (float, optional): Collision detection subset percentage (for Ballistic)
+        **optimizer_kwargs: Additional optimizer-specific hyperparameters
+    """
+    # Lazy load heavy dependencies
+    _lazy_imports()
     
-    elif experiment_name == "Ballistic":
-        print("\n--- Experiment: Ballistic Gradient Descent (Two-Tier) ---")
-        print("Simulating physical ball drop on loss landscape...")
-        print("Using mini-batch for ground updates, subset for collision detection")
-        print("Note: Using same LR and batch size as Adam for fair comparison")
-        
-        # Match Adam's settings for fair comparison
-        adam_lr = 1e-3
-        adam_batch_size = 64
-        
-        # Mini-batch for efficient ground updates
-        train_loader, test_loader = get_dataloaders(batch_size=adam_batch_size)
-        
-        # Load collision detection subset
+    # Get training config
+    max_epochs = TRAINING_CONFIG['max_epochs']
+    default_batch_size = TRAINING_CONFIG['batch_size']
+    batch_size = batch_size or default_batch_size
+    
+    print(f"\n{'='*80}")
+    print(f"Experiment: {optimizer_name}")
+    print(f"{'='*80}")
+    
+    # Create data loaders
+    train_loader, test_loader = get_dataloaders(batch_size=batch_size)
+    
+    # Create model
+    model = SimpleMLP()
+    
+    # Prepare optimizer kwargs
+    opt_kwargs = {}
+    if lr is not None:
+        opt_kwargs['lr'] = lr
+    opt_kwargs.update(optimizer_kwargs)
+    
+    # Check if optimizer needs special handling
+    collision_data = None
+    special_config = SPECIAL_OPTIMIZERS.get(optimizer_name, {})
+    
+    if special_config.get('requires_collision_data', False):
+        # Load collision detection subset for Ballistic optimizer
+        collision_pct = collision_pct or 5.0
         print(f"Loading {collision_pct}% of training data for collision detection...")
         collision_data = get_collision_subset(subset_pct=collision_pct)
         print(f"Collision data loaded: {collision_data[0].shape}")
-        
-        model = SimpleMLP()
-        # Physics Parameters (matching Adam exactly)
-        lr = adam_lr
-        betas = (0.9, 0.999)  # Adam's beta1 and beta2
-        eps = 1e-8  # Adam's epsilon
-        momentum = 0.9  # Not used anymore, keeping for backward compatibility
-        gravity = 0.001
-        dt = 1.0
-        max_air_steps = 20  # Reduced from 100 to limit collision checks
-        max_bisection_iters = 10
-        collision_tol = 1e-3
-        
-        optimizer = BallisticOptimizer(model.parameters(), 
-                                     lr=lr,
-                                     betas=betas,
-                                     eps=eps,
-                                     momentum=momentum,
-                                     gravity=gravity,
-                                     dt=dt,
-                                     max_air_steps=max_air_steps,
-                                     max_bisection_iters=max_bisection_iters,
-                                     collision_tol=collision_tol,
-                                     collision_subset_pct=collision_pct,
-                                     debug=True)  # Debug enabled
-        
-        hparams = {
-            'optimizer': 'Ballistic_Adam',
-            'learning_rate': lr,
-            'beta1': betas[0],
-            'beta2': betas[1],
-            'eps': eps,
-            'gravity': gravity,
-            'dt': dt,
-            'batch_size': adam_batch_size,
-            'collision_pct': collision_pct,
-            'collision_samples': collision_data[0].shape[0],
-            'max_air_steps': max_air_steps,
-            'max_bisection_iters': max_bisection_iters,
-            'collision_tol': collision_tol,
-            'max_epochs': EPOCHS_MAX
-        }
-        
-        train_experiment("Ballistic", model, optimizer, train_loader, test_loader, 
-                        epochs=EPOCHS_MAX, device=device, collision_data=collision_data, hparams=hparams)
+        opt_kwargs['collision_subset_pct'] = collision_pct
+    
+    # Create optimizer
+    try:
+        optimizer = get_optimizer(optimizer_name, model.parameters(), **opt_kwargs)
+    except ValueError as e:
+        print(f"Error: {e}")
+        return
+    
+    # Prepare hyperparameters for logging
+    hparams = {
+        'optimizer': optimizer_name,
+        'batch_size': batch_size,
+        'max_epochs': max_epochs,
+    }
+    
+    # Add optimizer hyperparameters to hparams
+    for group in optimizer.param_groups:
+        for key, value in group.items():
+            if key != 'params':
+                # Convert tuples to strings for TensorBoard compatibility
+                if isinstance(value, tuple):
+                    value = str(value)
+                hparams[key] = value
+        break  # Just use first param group
+    
+    # Add collision info if applicable
+    if collision_data is not None:
+        hparams['collision_pct'] = collision_pct
+        hparams['collision_samples'] = collision_data[0].shape[0]
+    
+    # Get early stopping config
+    early_stop_acc = TRAINING_CONFIG.get('early_stop_acc', 99.5)
+    early_stop_patience = TRAINING_CONFIG.get('early_stop_patience', 5)
+    
+    # Run training
+    results = train_experiment(
+        experiment_name=optimizer_name,
+        model=model,
+        optimizer=optimizer,
+        train_loader=train_loader,
+        test_loader=test_loader,
+        epochs=max_epochs,
+        device=device,
+        collision_data=collision_data,
+        early_stop_acc=early_stop_acc,
+        patience=early_stop_patience,
+        hparams=hparams
+    )
+    
+    return results
 
-    else:
-        print(f"Unknown experiment: {experiment_name}")
 
 def main():
-    parser = argparse.ArgumentParser(description="Gradient Descent Playground Experiment Runner")
-    parser.add_argument('--run', type=str, nargs='+', 
-                        help='List of experiments to run. Options: SGD_Minibatch, SGD_Momentum, Adam, Custom_Skeleton, Ballistic')
-    parser.add_argument('--all', action='store_true', help='Run all experiments')
-    parser.add_argument('--collision-pct', type=float, default=5.0,
-                        help='Percentage of training data to use for collision detection (default: 5.0)')
+    parser = argparse.ArgumentParser(
+        description="Run optimizer experiments on MNIST dataset",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Run a single optimizer
+  python main.py --optimizer Adam
+  
+  # Run multiple optimizers
+  python main.py --optimizers Adam SGD Ballistic
+  
+  # Run all implemented optimizers
+  python main.py --run-all
+  
+  # List available optimizers
+  python main.py --list-optimizers
+  
+  # Run with custom learning rate
+  python main.py --optimizer Adam --lr 0.001
+  
+  # Run Ballistic with custom collision percentage
+  python main.py --optimizer Ballistic --collision-pct 10.0
+  
+  # Run multiple optimizers with custom batch size
+  python main.py --optimizers Adam SGD --batch-size 128
+        """
+    )
+    
+    # Optimizer selection arguments
+    optimizer_group = parser.add_mutually_exclusive_group()
+    optimizer_group.add_argument(
+        '--optimizer', 
+        type=str,
+        help='Single optimizer to run'
+    )
+    optimizer_group.add_argument(
+        '--optimizers', 
+        type=str, 
+        nargs='+',
+        help='List of optimizers to run'
+    )
+    optimizer_group.add_argument(
+        '--run-all', 
+        action='store_true',
+        help='Run all implemented optimizers'
+    )
+    optimizer_group.add_argument(
+        '--list-optimizers', 
+        action='store_true',
+        help='List all available optimizers and exit'
+    )
+    
+    # Training configuration arguments
+    parser.add_argument(
+        '--batch-size', 
+        type=int,
+        help=f'Batch size for training (default: {TRAINING_CONFIG["batch_size"]})'
+    )
+    parser.add_argument(
+        '--lr', 
+        type=float,
+        help='Learning rate (overrides optimizer default)'
+    )
+    
+    # Ballistic-specific arguments
+    parser.add_argument(
+        '--collision-pct', 
+        type=float,
+        help='Percentage of training data for collision detection (Ballistic only, default: 5.0)'
+    )
     
     args = parser.parse_args()
+    
+    # Handle --list-optimizers
+    if args.list_optimizers:
+        print_optimizer_info()
+        return
+    
+    # Determine which optimizers to run
+    optimizers_to_run = []
+    
+    if args.run_all:
+        optimizers_to_run = list_implemented_optimizers()
+        if not optimizers_to_run:
+            print("No implemented optimizers found!")
+            return
+        print(f"Running all implemented optimizers: {optimizers_to_run}")
+    elif args.optimizer:
+        optimizers_to_run = [args.optimizer]
+    elif args.optimizers:
+        optimizers_to_run = args.optimizers
+    else:
+        # No arguments provided - show help
+        parser.print_help()
+        print("\n" + "="*80)
+        print("Available Optimizers:")
+        print("="*80)
+        print_optimizer_info()
+        return
+    
+    # Get device
     device = get_device()
     
-    experiments = []
+    # Run experiments
+    for optimizer_name in optimizers_to_run:
+        try:
+            run_experiment(
+                optimizer_name=optimizer_name,
+                device=device,
+                batch_size=args.batch_size,
+                lr=args.lr,
+                collision_pct=args.collision_pct
+            )
+        except Exception as e:
+            print(f"\nError running experiment with {optimizer_name}: {e}")
+            import traceback
+            traceback.print_exc()
+            continue
     
-    # Define all available experiments
-    all_experiments = ["SGD_Minibatch", "SGD_Momentum", "Adam", "Adam_Extended", "Custom_Skeleton", "Ballistic"]
-    
-    if args.all:
-        experiments = all_experiments
-    elif args.run:
-        experiments = args.run
-    else:
-        # Default behavior if no args provided (mostly for backward compatibility or easy run)
-        print("No arguments provided. Running all experiments by default...")
-        experiments = all_experiments
+    print("\n" + "="*80)
+    print("All experiments completed!")
+    print("="*80)
+    print("\nTo view results, run:")
+    print("  tensorboard --logdir=runs")
+    print("\nThen open http://localhost:6006 in your browser")
 
-    print(f"Running experiments: {experiments}")
-    
-    for exp in experiments:
-        if exp in all_experiments:
-            run_experiment(exp, device, collision_pct=args.collision_pct)
-        else:
-            print(f"Skipping unknown experiment: {exp}")
-
-    print("\nSelected experiments completed.")
-    print("Run 'python src/export_logs.py' to update dashboard data.")
 
 if __name__ == "__main__":
     main()

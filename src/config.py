@@ -1,0 +1,135 @@
+"""
+Configuration file containing default hyperparameters and settings for all optimizers.
+
+This module centralizes all configuration to make it easy to adjust defaults
+without modifying individual optimizer implementations or training code.
+"""
+
+# Training Configuration
+TRAINING_CONFIG = {
+    'max_epochs': 30,  # Reduced from 50 to avoid overfitting
+    'batch_size': 64,
+    'early_stop_acc': 99.5,  # Lowered from 99.95 (more realistic threshold)
+    'early_stop_patience': 5,  # Stop if no test improvement for this many epochs
+}
+
+# Default hyperparameters for each optimizer
+# These can be overridden when instantiating optimizers
+OPTIMIZER_DEFAULTS = {
+    'SGD': {
+        'lr': 0.01,
+        'momentum': 0.0,
+        'dampening': 0.0,
+        'weight_decay': 0.0,
+        'nesterov': False,
+    },
+    
+    'SGD_Momentum': {
+        'lr': 0.01,
+        'momentum': 0.9,
+        'dampening': 0.0,
+        'weight_decay': 0.0,
+        'nesterov': False,
+    },
+    
+    'Adam': {
+        'lr': 1e-3,
+        'betas': (0.9, 0.999),
+        'eps': 1e-8,
+        'weight_decay': 0.0,
+        'amsgrad': False,
+    },
+    
+    'AdamW': {
+        'lr': 1e-3,
+        'betas': (0.9, 0.999),
+        'eps': 1e-8,
+        'weight_decay': 0.01,
+    },
+    
+    'RMSprop': {
+        'lr': 1e-2,
+        'alpha': 0.99,
+        'eps': 1e-8,
+        'weight_decay': 0.0,
+        'momentum': 0.0,
+        'centered': False,
+    },
+    
+    'Adadelta': {
+        'lr': 1.0,
+        'rho': 0.9,
+        'eps': 1e-6,
+        'weight_decay': 0.0,
+    },
+    
+    'AdaGrad': {
+        'lr': 1e-2,
+        'lr_decay': 0.0,
+        'weight_decay': 0.0,
+        'eps': 1e-10,
+    },
+    
+    'Adamax': {
+        'lr': 2e-3,
+        'betas': (0.9, 0.999),
+        'eps': 1e-8,
+        'weight_decay': 0.0,
+    },
+    
+    'Nadam': {
+        'lr': 2e-3,
+        'betas': (0.9, 0.999),
+        'eps': 1e-8,
+        'weight_decay': 0.0,
+        'momentum_decay': 4e-3,
+    },
+    
+    'Ballistic': {
+        'lr': 0.01,  # Conservative SGD learning rate to avoid divergence
+        'momentum': 0.9,  # Physically meaningful momentum
+        'gravity': 0.001,
+        'dt': 1.0,
+        'max_air_steps': 20,
+        'collision_tol': 1e-3,
+        'collision_subset_pct': 5.0,
+        'debug': True,
+    },
+}
+
+# Optimizer descriptions for documentation
+OPTIMIZER_DESCRIPTIONS = {
+    'SGD': 'Stochastic Gradient Descent - The fundamental first-order optimization algorithm',
+    'SGD_Momentum': 'SGD with Momentum - Accelerates SGD by adding a velocity term',
+    'Adam': 'Adaptive Moment Estimation - Combines momentum and RMSprop with bias correction',
+    'AdamW': 'Adam with decoupled Weight decay - Fixes weight decay in Adam',
+    'RMSprop': 'Root Mean Square Propagation - Adaptive learning rate method',
+    'Adadelta': 'Adaptive delta - Extension of Adagrad with adaptive learning rates',
+    'AdaGrad': 'Adaptive Gradient - Adapts learning rate based on parameter frequency',
+    'Adamax': 'Adam with infinity norm - Adam variant using infinity norm',
+    'Nadam': 'Nesterov-accelerated Adam - Adam with Nesterov momentum',
+    'Ballistic': 'Ballistic SGD with Momentum - Physics-inspired optimizer with rolling and flight dynamics',
+}
+
+# Implementation status
+OPTIMIZER_STATUS = {
+    'SGD': 'implemented',
+    'SGD_Momentum': 'implemented',
+    'Adam': 'implemented',
+    'AdamW': 'implemented',
+    'RMSprop': 'implemented',
+    'Adadelta': 'pending',
+    'AdaGrad': 'implemented',
+    'Adamax': 'pending',
+    'Nadam': 'implemented',
+    'Ballistic': 'implemented',
+}
+
+# Optimizers that require special handling
+SPECIAL_OPTIMIZERS = {
+    'Ballistic': {
+        'requires_collision_closure': True,
+        'requires_collision_data': True,
+    }
+}
+
