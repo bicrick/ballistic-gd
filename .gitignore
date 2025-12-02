@@ -42,3 +42,6 @@ Thumbs.db
 *.log
 runs/
 
+# Data files (heavy datasets)
+data/
+

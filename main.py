@@ -1,5 +1,5 @@
 """
-Main entry point for running optimizer experiments on MNIST.
+Main entry point for running optimizer experiments on MNIST and CIFAR-10.
 
 This module provides a flexible CLI for running experiments with different optimizers.
 """
@@ -9,14 +9,15 @@ import argparse
 # Lazy imports - only load heavy dependencies when needed
 def _lazy_imports():
     """Import heavy dependencies only when actually running experiments."""
-    global torch, get_dataloaders, get_collision_subset, SimpleMLP, train_experiment
+    global torch, get_dataloaders, get_collision_subset, get_dataset_config, SimpleMLP, train_experiment
     import torch as _torch
-    from src.data import get_dataloaders as _get_dataloaders, get_collision_subset as _get_collision_subset
+    from src.data import get_dataloaders as _get_dataloaders, get_collision_subset as _get_collision_subset, get_dataset_config as _get_dataset_config
     from src.model import SimpleMLP as _SimpleMLP
     from src.train import train_experiment as _train_experiment
     torch = _torch
     get_dataloaders = _get_dataloaders
     get_collision_subset = _get_collision_subset
+    get_dataset_config = _get_dataset_config
     SimpleMLP = _SimpleMLP
     train_experiment = _train_experiment
 
@@ -27,7 +28,7 @@ from src.optimizers import (
     list_implemented_optimizers,
     print_optimizer_info
 )
-from src.config import TRAINING_CONFIG, SPECIAL_OPTIMIZERS
+from src.config import TRAINING_CONFIG, SPECIAL_OPTIMIZERS, DATASET_CONFIG
 
 
 def get_device():
@@ -44,7 +45,7 @@ def get_device():
         return torch.device("cpu")
 
 
-def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_pct=None, **optimizer_kwargs):
+def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_pct=None, dataset=None, **optimizer_kwargs):
     """
     Run a single experiment with the specified optimizer.
     
@@ -54,6 +55,7 @@ def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_p
         batch_size (int, optional): Batch size override
         lr (float, optional): Learning rate override
         collision_pct (float, optional): Collision detection subset percentage (for Ballistic)
+        dataset (str, optional): Dataset to use ('mnist' or 'cifar10')
         **optimizer_kwargs: Additional optimizer-specific hyperparameters
     """
     # Lazy load heavy dependencies
@@ -63,16 +65,23 @@ def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_p
     max_epochs = TRAINING_CONFIG['max_epochs']
     default_batch_size = TRAINING_CONFIG['batch_size']
     batch_size = batch_size or default_batch_size
+    dataset = dataset or TRAINING_CONFIG.get('dataset', 'mnist')
+    
+    # Get dataset-specific config
+    ds_config = get_dataset_config(dataset)
+    input_size = ds_config['input_size']
+    num_classes = ds_config['num_classes']
     
     print(f"\n{'='*80}")
     print(f"Experiment: {optimizer_name}")
+    print(f"Dataset: {dataset.upper()} (input_size={input_size}, classes={num_classes})")
     print(f"{'='*80}")
     
     # Create data loaders
-    train_loader, test_loader = get_dataloaders(batch_size=batch_size)
+    train_loader, test_loader = get_dataloaders(batch_size=batch_size, dataset=dataset)
     
-    # Create model
-    model = SimpleMLP()
+    # Create model with correct input size for the dataset
+    model = SimpleMLP(input_size=input_size, output_size=num_classes)
     
     # Prepare optimizer kwargs
     opt_kwargs = {}
@@ -88,7 +97,7 @@ def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_p
         # Load collision detection subset for Ballistic optimizer
         collision_pct = collision_pct or 5.0
         print(f"Loading {collision_pct}% of training data for collision detection...")
-        collision_data = get_collision_subset(subset_pct=collision_pct)
+        collision_data = get_collision_subset(subset_pct=collision_pct, dataset=dataset)
         print(f"Collision data loaded: {collision_data[0].shape}")
         opt_kwargs['collision_subset_pct'] = collision_pct
     
@@ -102,6 +111,7 @@ def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_p
     # Prepare hyperparameters for logging
     hparams = {
         'optimizer': optimizer_name,
+        'dataset': dataset,
         'batch_size': batch_size,
         'max_epochs': max_epochs,
     }
@@ -143,7 +153,7 @@ def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_p
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Run optimizer experiments on MNIST dataset",
+        description="Run optimizer experiments on MNIST or CIFAR-10 dataset",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -155,6 +165,9 @@ Examples:
   
   # Run all implemented optimizers
   python main.py --run-all
+  
+  # Run on CIFAR-10 dataset
+  python main.py --optimizer Adam --dataset cifar10
   
   # List available optimizers
   python main.py --list-optimizers
@@ -195,6 +208,13 @@ Examples:
     )
     
     # Training configuration arguments
+    parser.add_argument(
+        '--dataset',
+        type=str,
+        choices=['mnist', 'cifar10'],
+        default=TRAINING_CONFIG.get('dataset', 'mnist'),
+        help=f'Dataset to use (default: {TRAINING_CONFIG.get("dataset", "mnist")})'
+    )
     parser.add_argument(
         '--batch-size', 
         type=int,
@@ -253,7 +273,8 @@ Examples:
                 device=device,
                 batch_size=args.batch_size,
                 lr=args.lr,
-                collision_pct=args.collision_pct
+                collision_pct=args.collision_pct,
+                dataset=args.dataset
             )
         except Exception as e:
             print(f"\nError running experiment with {optimizer_name}: {e}")

@@ -10,6 +10,21 @@ TRAINING_CONFIG = {
     'max_epochs': 30,
     'batch_size': 64,
     'early_stop_patience': 7,  # Stop if no validation improvement for this many epochs
+    'dataset': 'mnist',  # 'mnist' or 'cifar10'
+}
+
+# Dataset-specific configurations
+DATASET_CONFIG = {
+    'mnist': {
+        'input_size': 784,   # 28 * 28 * 1
+        'num_classes': 10,
+        'description': 'Handwritten digit recognition (28x28 grayscale)',
+    },
+    'cifar10': {
+        'input_size': 3072,  # 32 * 32 * 3
+        'num_classes': 10,
+        'description': 'Object recognition (32x32 color images)',
+    },
 }
 
 # Default hyperparameters for each optimizer

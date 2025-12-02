@@ -39,15 +39,16 @@ class BallisticOptimizer(Optimizer):
         max_air_steps (int, optional): Maximum steps to simulate while flying. Default: 20
         collision_tol (float, optional): Tolerance for collision detection. Default: 1e-3
         collision_subset_pct (float, optional): Percentage of data for collision detection. Default: 100.0
+        restitution (float, optional): Coefficient of restitution for landing (0=inelastic, 1=elastic). Default: 0.0
         debug (bool, optional): Enable debug output. Default: True
     """
     
     def __init__(self, params, lr=0.01, momentum=0.9, gravity=0.001, dt=1.0, max_air_steps=20, 
-                 collision_tol=1e-3, collision_subset_pct=100.0, debug=True):
+                 collision_tol=1e-3, collision_subset_pct=100.0, restitution=0.0, debug=True):
         defaults = dict(lr=lr, momentum=momentum, gravity=gravity, dt=dt, 
                        max_air_steps=max_air_steps,
                        collision_tol=collision_tol, collision_subset_pct=collision_subset_pct,
-                       debug=debug)
+                       restitution=restitution, debug=debug)
         super(BallisticOptimizer, self).__init__(params, defaults)
         
         # Flag for training loop to know we need collision closure
@@ -286,11 +287,13 @@ class BallisticOptimizer(Optimizer):
                     self.logger.log('LAND', f"Landed at loss={loss_collision_val:.4f} after {steps_simulated} air steps",
                                   loss=loss_collision_val, steps=steps_simulated)
                 
-                # Land: inelastic collision (zero vertical velocity)
+                # Land: apply restitution (0=inelastic, 1=elastic)
+                # Bounce back with reduced vertical velocity
+                restitution = group['restitution']
                 self.flying = False
                 self.h = loss_collision_val
                 self.prev_loss = loss_collision_val
-                self.v_h = 0.0
+                self.v_h = -restitution * v_h_pred  # Reverse and scale by restitution
                 
                 return loss_collision
         
@@ -299,12 +302,12 @@ class BallisticOptimizer(Optimizer):
             self.logger.log('MAX_AIR', f"Reached max_air_steps={max_air_steps}, forcing landing",
                           max_steps=max_air_steps)
         
-        # Force landing
+        # Force landing (no restitution on forced landing - treat as hard stop)
         self.flying = False
         if loss_new is not None:
             self.h = loss_new.item()
             self.prev_loss = self.h
-        self.v_h = 0.0
+        self.v_h = 0.0  # Hard stop on forced landing
         
         return loss_new if loss_new is not None else closure()
 
