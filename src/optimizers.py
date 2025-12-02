@@ -73,10 +73,12 @@ class BallisticOptimizer(Optimizer):
     - "Fast-Forward": If flying, we simulate multiple steps to find the landing spot immediately.
     """
     def __init__(self, params, lr=1e-3, momentum=0.9, gravity=0.001, dt=1.0, max_air_steps=20, 
-                 max_bisection_iters=10, collision_tol=1e-3, collision_subset_pct=100.0, debug=True):
+                 max_bisection_iters=10, collision_tol=1e-3, collision_subset_pct=100.0, 
+                 betas=(0.9, 0.999), eps=1e-8, debug=True):
         defaults = dict(lr=lr, momentum=momentum, gravity=gravity, dt=dt, 
                        max_air_steps=max_air_steps, max_bisection_iters=max_bisection_iters,
-                       collision_tol=collision_tol, collision_subset_pct=collision_subset_pct, debug=debug)
+                       collision_tol=collision_tol, collision_subset_pct=collision_subset_pct,
+                       betas=betas, eps=eps, debug=debug)
         super(BallisticOptimizer, self).__init__(params, defaults)
         
         # Flag for training loop to know we need collision closure
@@ -169,12 +171,12 @@ class BallisticOptimizer(Optimizer):
             loss_val = loss.item()
             self.h = loss_val
             self.prev_loss = loss_val
-            # Initialize horizontal velocity (momentum buffer)
+            # Initialize state (Adam state will be initialized on first grounded update)
             for p in group['params']:
                 state = self.state[p]
                 if 'velocity' not in state:
                     state['velocity'] = torch.zeros_like(p.data)
-            if debug: print(f"[INIT] Ballistic Optimizer at h={self.h:.4f}")
+            if debug: print(f"[INIT] Ballistic Optimizer (Adam-based) at h={self.h:.4f}")
             return loss
         
         # --- Compute gradients when grounded ---
@@ -182,16 +184,40 @@ class BallisticOptimizer(Optimizer):
         if not self.flying:
             loss_ground = closure()  # Compute gradients on mini-batch
             
-            # Update Horizontal Velocity (Force Application)
+            # Get Adam hyperparameters
+            beta1, beta2 = group['betas']
+            eps = group['eps']
+            
+            # Update parameters using Adam (when grounded)
             with torch.no_grad():
                 for p in group['params']:
                     if p.grad is None: continue
-                    d_p = p.grad.data
+                    grad = p.grad.data
                     state = self.state[p]
                     
-                    buf = state['velocity']
-                    # SGD Momentum: v = mu * v - lr * grad
-                    buf.mul_(mu).add_(d_p, alpha=-lr)
+                    # Initialize Adam state if needed
+                    if 'step' not in state:
+                        state['step'] = 0
+                        state['exp_avg'] = torch.zeros_like(p.data)  # First moment
+                        state['exp_avg_sq'] = torch.zeros_like(p.data)  # Second moment
+                    
+                    exp_avg = state['exp_avg']
+                    exp_avg_sq = state['exp_avg_sq']
+                    state['step'] += 1
+                    
+                    # Adam update
+                    exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
+                    exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
+                    
+                    # Bias correction
+                    bias_correction1 = 1 - beta1 ** state['step']
+                    bias_correction2 = 1 - beta2 ** state['step']
+                    step_size = lr / bias_correction1
+                    
+                    denom = (exp_avg_sq.sqrt() / math.sqrt(bias_correction2)).add_(eps)
+                    
+                    # Store velocity for ballistic motion (use Adam's effective step)
+                    state['velocity'] = -step_size * exp_avg / denom
         
         # --- Physics Simulation with Bisection Collision Detection ---
         steps_simulated = 0

@@ -115,17 +115,21 @@ def run_experiment(experiment_name, device, collision_pct=5.0):
         print(f"Collision data loaded: {collision_data[0].shape}")
         
         model = SimpleMLP()
-        # Physics Parameters (matching Adam's LR)
+        # Physics Parameters (matching Adam exactly)
         lr = adam_lr
-        momentum = 0.9  # For velocity physics
+        betas = (0.9, 0.999)  # Adam's beta1 and beta2
+        eps = 1e-8  # Adam's epsilon
+        momentum = 0.9  # Not used anymore, keeping for backward compatibility
         gravity = 0.001
         dt = 1.0
-        max_air_steps = 100
+        max_air_steps = 20  # Reduced from 100 to limit collision checks
         max_bisection_iters = 10
         collision_tol = 1e-3
         
         optimizer = BallisticOptimizer(model.parameters(), 
                                      lr=lr,
+                                     betas=betas,
+                                     eps=eps,
                                      momentum=momentum,
                                      gravity=gravity,
                                      dt=dt,
@@ -136,9 +140,11 @@ def run_experiment(experiment_name, device, collision_pct=5.0):
                                      debug=True)  # Debug enabled
         
         hparams = {
-            'optimizer': 'Ballistic',
+            'optimizer': 'Ballistic_Adam',
             'learning_rate': lr,
-            'momentum': momentum,
+            'beta1': betas[0],
+            'beta2': betas[1],
+            'eps': eps,
             'gravity': gravity,
             'dt': dt,
             'batch_size': adam_batch_size,
