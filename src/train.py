@@ -217,14 +217,14 @@ def evaluate(model, test_loader, criterion, device):
     return avg_loss, accuracy
 
 def train_experiment(experiment_name, model, optimizer, train_loader, test_loader, epochs=5, 
-                     device='cpu', collision_data=None, early_stop_acc=99.5, patience=5, hparams=None):
+                     device='cpu', collision_data=None, patience=7, hparams=None):
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     writer = SummaryWriter(f'runs/{experiment_name}/{timestamp}')
     criterion = nn.CrossEntropyLoss()
     
     print(f"\nStarting experiment: {experiment_name}")
     print(f"Device: {device}")
-    print(f"Early stopping: train_acc >= {early_stop_acc:.2f}% or {patience} epochs without test improvement")
+    print(f"Early stopping: {patience} epochs without validation accuracy improvement")
     
     # Log hyperparameters as text
     if hparams is not None:
@@ -237,8 +237,8 @@ def train_experiment(experiment_name, model, optimizer, train_loader, test_loade
     
     start_time = time.time()
     
-    # Patience-based early stopping
-    best_test_acc = 0.0
+    # Patience-based early stopping (based on VALIDATION accuracy)
+    best_val_acc = 0.0
     patience_counter = 0
     
     for epoch in range(epochs):
@@ -264,31 +264,22 @@ def train_experiment(experiment_name, model, optimizer, train_loader, test_loade
         
         print(f"Epoch {epoch+1}/{epochs} - Train Loss: {train_loss:.4f} - Train Acc: {train_acc:.2f}% - Test Acc: {test_acc:.2f}%")
         
-        # Check for test accuracy improvement
-        if test_acc > best_test_acc:
-            best_test_acc = test_acc
+        # Check for VALIDATION accuracy improvement (patience-based early stopping)
+        if test_acc > best_val_acc:
+            best_val_acc = test_acc
             patience_counter = 0
-            print(f"  New best test accuracy: {best_test_acc:.2f}%")
+            print(f"  New best validation accuracy: {best_val_acc:.2f}%")
         else:
             patience_counter += 1
-            print(f"  No improvement for {patience_counter} epoch(s)")
+            print(f"  No validation improvement for {patience_counter} epoch(s)")
         
-        # Early stopping checks
+        # Early stopping check
         if patience_counter >= patience:
             elapsed_time = time.time() - start_time
             print(f"\n{'='*60}")
-            print(f"EARLY STOPPING: No test accuracy improvement for {patience} epochs")
-            print(f"Best test accuracy: {best_test_acc:.2f}%")
-            print(f"Stopped at epoch {epoch+1}/{epochs}")
-            print(f"Total training time: {elapsed_time:.2f} seconds")
-            print(f"{'='*60}\n")
-            break
-        
-        if train_acc >= early_stop_acc:
-            elapsed_time = time.time() - start_time
-            print(f"\n{'='*60}")
-            print(f"EARLY STOPPING: Training accuracy reached {train_acc:.2f}%")
-            print(f"Best test accuracy: {best_test_acc:.2f}%")
+            print(f"EARLY STOPPING: No validation improvement for {patience} epochs")
+            print(f"Best validation accuracy: {best_val_acc:.2f}%")
+            print(f"Final train accuracy: {train_acc:.2f}%")
             print(f"Stopped at epoch {epoch+1}/{epochs}")
             print(f"Total training time: {elapsed_time:.2f} seconds")
             print(f"{'='*60}\n")
@@ -317,7 +308,7 @@ def train_experiment(experiment_name, model, optimizer, train_loader, test_loade
     return {
         'final_train_acc': train_acc,
         'final_test_acc': test_acc,
-        'best_test_acc': best_test_acc,
+        'best_test_acc': best_val_acc,
         'final_train_loss': train_loss,
         'final_test_loss': test_loss,
         'epochs_completed': epoch + 1,

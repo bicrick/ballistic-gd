@@ -136,8 +136,8 @@ class BallisticOptimizer(Optimizer):
         Args:
             closure (callable): A closure that reevaluates the model and returns the loss
                 (required for Ballistic optimizer)
-            collision_closure (callable, optional): A closure for collision detection.
-                If not provided, uses the main closure.
+            collision_closure (callable, optional): A closure for collision detection when flying.
+                Only used when airborne. If not provided, uses the main closure.
         
         Returns:
             loss: The loss tensor
@@ -145,7 +145,7 @@ class BallisticOptimizer(Optimizer):
         if closure is None:
             raise RuntimeError("BallisticOptimizer requires closure")
         
-        # Use collision closure for accurate collision detection if provided
+        # Collision closure is only used when flying - for landing detection
         if collision_closure is None:
             collision_closure = closure
         
@@ -155,17 +155,14 @@ class BallisticOptimizer(Optimizer):
         g = group['gravity']
         dt = group['dt']
         max_air_steps = group['max_air_steps']
-        collision_tol = group['collision_tol']
         debug = group['debug']
         
         # --- Initialization ---
         if self.h is None:
-            # Initial evaluation with ground closure
             loss = closure()
             loss_val = loss.item()
             self.h = loss_val
             self.prev_loss = loss_val
-            # Initialize state for all parameters
             for p in group['params']:
                 state = self.state[p]
                 if 'velocity' not in state:
@@ -174,13 +171,14 @@ class BallisticOptimizer(Optimizer):
                 self.logger.log('INIT', f"Ballistic SGD at h={self.h:.4f}", h=self.h)
             return loss
         
-        # --- Compute gradients when grounded ---
-        # When on the ground, we need fresh gradients to update velocity
+        # =====================================================================
+        # GROUNDED PATH: SGD with momentum, using collision_closure for physics
+        # =====================================================================
         if not self.flying:
-            loss_ground = closure()  # Compute gradients on mini-batch
+            # Compute gradients on mini-batch (for SGD update)
+            loss_ground = closure()
             
-            # Update parameters using SGD with momentum (when grounded)
-            # This is physically meaningful: velocity accumulates gradients like a rolling ball
+            # Update parameters using SGD with momentum
             with torch.no_grad():
                 for p in group['params']:
                     if p.grad is None: 
@@ -190,110 +188,123 @@ class BallisticOptimizer(Optimizer):
                     state = self.state[p]
                     velocity = state['velocity']
                     
-                    # SGD with momentum: velocity accumulates gradients
-                    # velocity = momentum * velocity - lr * gradient
+                    # SGD with momentum: velocity = momentum * velocity - lr * gradient
                     velocity.mul_(momentum).add_(grad, alpha=-lr)
                     
                     # Update parameters
                     p.data.add_(velocity)
+            
+            # Use collision_closure for consistent height tracking (not noisy mini-batch)
+            loss_surface = collision_closure()
+            loss_surface_val = loss_surface.item()
+            
+            # Predict where we should be based on physics (parabola under gravity)
+            h_pred = self.h + self.v_h * dt - 0.5 * g * (dt ** 2)
+            v_h_pred = self.v_h - g * dt
+            
+            # Check for takeoff: is our trajectory above the surface?
+            penetration = h_pred - loss_surface_val
+            
+            if penetration > 0:
+                # TAKEOFF: We're above the surface
+                if debug and self.logger: 
+                    self.logger.log('TAKEOFF', f"L={loss_surface_val:.4f}",
+                                  loss=loss_surface_val, h_pred=h_pred)
+                
+                self.flying = True
+                self.h = h_pred
+                self.v_h = v_h_pred
+                self.prev_loss = loss_surface_val
+                
+                # Continue to flight simulation below
+            else:
+                # GROUNDED: Still rolling on surface
+                self.h = loss_surface_val
+                
+                # Update vertical velocity based on slope
+                dh = loss_surface_val - self.prev_loss
+                self.v_h = dh / dt
+                self.prev_loss = loss_surface_val
+                
+                # Return mini-batch loss (has gradients for training stats)
+                return loss_ground
         
-        # --- Physics Simulation with Bisection Collision Detection ---
+        # =====================================================================
+        # FLYING PATH: Use collision_closure for accurate landing detection
+        # =====================================================================
         steps_simulated = 0
+        loss_new = None
         
-        while steps_simulated < max_air_steps:
+        while steps_simulated < max_air_steps and self.flying:
             steps_simulated += 1
             
-            # Save current parameters before taking step
+            # Save current state
             params_old = [p.data.clone() for p in group['params']]
             h_old = self.h
             v_h_old = self.v_h
             
-            # Take one ballistic step
+            # Take one ballistic step (move in parameter space)
             with torch.no_grad():
                 for p in group['params']:
                     state = self.state[p]
                     p.add_(state['velocity'])
             
-            # Predict vertical physics at new position
+            # Predict height using ballistic physics
             h_pred = self.h + self.v_h * dt - 0.5 * g * (dt ** 2)
             v_h_pred = self.v_h - g * dt
             
-            # Evaluate actual loss at new position using collision closure
+            # Evaluate actual loss using collision closure (stable surface)
             loss_new = collision_closure()
             loss_new_val = loss_new.item()
             
-            # Save new parameters in case we need them for bisection
+            # Save new parameters for potential landing interpolation
             params_new = [p.data.clone() for p in group['params']]
             
-            # Check for collision: did we penetrate the surface?
+            # Check for collision: did we hit the surface?
             penetration = h_pred - loss_new_val
             
             if penetration > 0:
-                # No collision: we're above the surface (h_pred > loss)
-                if not self.flying:
-                    if debug and self.logger: 
-                        self.logger.log('TAKEOFF', f"Ground dropped (L={loss_new_val:.4f} < h={h_pred:.4f})",
-                                      loss=loss_new_val, h_pred=h_pred)
-                
-                self.flying = True
+                # Still above surface - continue flying
                 self.h = h_pred
                 self.v_h = v_h_pred
                 self.prev_loss = loss_new_val
-                
-                # Continue flying
                 continue
-                
             else:
-                # Collision detected: h_pred <= loss (we penetrated)
-                if self.flying:
-                    # We were flying and hit the ground - use midpoint approximation
-                    # This avoids expensive bisection while maintaining reasonable accuracy
-                    t_collision = 0.5
-                    
-                    # Move parameters to midpoint
-                    with torch.no_grad():
-                        for p_idx, p in enumerate(group['params']):
-                            p.data = params_old[p_idx] + t_collision * (params_new[p_idx] - params_old[p_idx])
-                    
-                    # Compute physics state at collision
-                    t_elapsed = t_collision * dt
-                    h_collision = h_old + v_h_old * t_elapsed - 0.5 * g * (t_elapsed ** 2)
-                    
-                    # Evaluate loss at collision point
-                    loss_collision = collision_closure()
-                    loss_collision_val = loss_collision.item()
-                    
-                    if debug and self.logger:
-                        self.logger.log('LAND', f"Impact at loss={loss_collision_val:.4f} after {steps_simulated} steps",
-                                      loss=loss_collision_val, steps=steps_simulated)
-                    
-                    # Land: inelastic collision
-                    self.flying = False
-                    self.h = loss_collision_val
-                    self.prev_loss = loss_collision_val
-                    self.v_h = 0.0  # Inelastic collision zeros vertical velocity
-                    
-                    # Return collision loss (from full batch)
-                    # Next step() call will be grounded and will compute fresh gradients
-                    return loss_collision
-                    
-                else:
-                    # We were on ground and stayed on ground (normal rolling)
-                    # Note: loss_new_val is from collision_closure (full batch for accuracy)
-                    self.h = loss_new_val
-                    
-                    # Update vertical velocity based on slope
-                    dh = loss_new_val - self.prev_loss
-                    self.v_h = dh / dt
-                    self.prev_loss = loss_new_val
-                    
-                    # Return mini-batch loss (already computed above)
-                    # This has gradients and is used for training statistics
-                    return loss_ground
+                # LANDING: We hit the surface
+                # Use midpoint approximation for landing position
+                t_collision = 0.5
+                
+                with torch.no_grad():
+                    for p_idx, p in enumerate(group['params']):
+                        p.data = params_old[p_idx] + t_collision * (params_new[p_idx] - params_old[p_idx])
+                
+                # Evaluate loss at landing point
+                loss_collision = collision_closure()
+                loss_collision_val = loss_collision.item()
+                
+                if debug and self.logger:
+                    self.logger.log('LAND', f"Landed at loss={loss_collision_val:.4f} after {steps_simulated} air steps",
+                                  loss=loss_collision_val, steps=steps_simulated)
+                
+                # Land: inelastic collision (zero vertical velocity)
+                self.flying = False
+                self.h = loss_collision_val
+                self.prev_loss = loss_collision_val
+                self.v_h = 0.0
+                
+                return loss_collision
         
         # Max air steps reached while still flying
         if debug and self.logger:
-            self.logger.log('MAX_AIR', f"Reached max_air_steps={max_air_steps}, still flying",
+            self.logger.log('MAX_AIR', f"Reached max_air_steps={max_air_steps}, forcing landing",
                           max_steps=max_air_steps)
-        return loss_new
+        
+        # Force landing
+        self.flying = False
+        if loss_new is not None:
+            self.h = loss_new.item()
+            self.prev_loss = self.h
+        self.v_h = 0.0
+        
+        return loss_new if loss_new is not None else closure()
 

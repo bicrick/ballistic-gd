@@ -122,8 +122,7 @@ def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_p
         hparams['collision_samples'] = collision_data[0].shape[0]
     
     # Get early stopping config
-    early_stop_acc = TRAINING_CONFIG.get('early_stop_acc', 99.5)
-    early_stop_patience = TRAINING_CONFIG.get('early_stop_patience', 5)
+    early_stop_patience = TRAINING_CONFIG.get('early_stop_patience', 7)
     
     # Run training
     results = train_experiment(
@@ -135,7 +134,6 @@ def run_experiment(optimizer_name, device, batch_size=None, lr=None, collision_p
         epochs=max_epochs,
         device=device,
         collision_data=collision_data,
-        early_stop_acc=early_stop_acc,
         patience=early_stop_patience,
         hparams=hparams
     )

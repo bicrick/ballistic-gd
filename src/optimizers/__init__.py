@@ -164,6 +164,8 @@ def _load_optimizers():
         from .nadam import NadamOptimizer
         from .adagrad import AdaGradOptimizer
         from .ballistic import BallisticOptimizer
+        from .lion import LionOptimizer
+        from .muon import MuonOptimizer
         _OPTIMIZERS_LOADED = True
 
 
@@ -177,6 +179,10 @@ _OPTIMIZER_REGISTRY['RMSprop'] = None
 _OPTIMIZER_REGISTRY['Nadam'] = None
 _OPTIMIZER_REGISTRY['AdaGrad'] = None
 _OPTIMIZER_REGISTRY['Ballistic'] = None
+_OPTIMIZER_REGISTRY['Lion'] = None
+_OPTIMIZER_REGISTRY['Muon'] = None
+_OPTIMIZER_REGISTRY['Lion'] = None
+_OPTIMIZER_REGISTRY['Muon'] = None
 
 
 __all__ = [

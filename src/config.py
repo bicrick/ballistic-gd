@@ -7,10 +7,9 @@ without modifying individual optimizer implementations or training code.
 
 # Training Configuration
 TRAINING_CONFIG = {
-    'max_epochs': 30,  # Reduced from 50 to avoid overfitting
+    'max_epochs': 30,
     'batch_size': 64,
-    'early_stop_acc': 99.5,  # Lowered from 99.95 (more realistic threshold)
-    'early_stop_patience': 5,  # Stop if no test improvement for this many epochs
+    'early_stop_patience': 7,  # Stop if no validation improvement for this many epochs
 }
 
 # Default hyperparameters for each optimizer
@@ -95,6 +94,19 @@ OPTIMIZER_DEFAULTS = {
         'collision_subset_pct': 5.0,
         'debug': True,
     },
+    
+    'Lion': {
+        'lr': 1e-4,  # 10x smaller than Adam
+        'betas': (0.9, 0.99),
+        'weight_decay': 0.01,
+    },
+    
+    'Muon': {
+        'lr': 0.02,
+        'momentum': 0.95,
+        'weight_decay': 0.01,
+        'ns_steps': 5,  # Newton-Schulz iterations
+    },
 }
 
 # Optimizer descriptions for documentation
@@ -109,6 +121,8 @@ OPTIMIZER_DESCRIPTIONS = {
     'Adamax': 'Adam with infinity norm - Adam variant using infinity norm',
     'Nadam': 'Nesterov-accelerated Adam - Adam with Nesterov momentum',
     'Ballistic': 'Ballistic SGD with Momentum - Physics-inspired optimizer with rolling and flight dynamics',
+    'Lion': 'EvoLved Sign Momentum - Google 2023, memory-efficient sign-based optimizer',
+    'Muon': 'Orthogonalized Gradient Descent - Newton-Schulz gradient orthogonalization',
 }
 
 # Implementation status
@@ -123,6 +137,8 @@ OPTIMIZER_STATUS = {
     'Adamax': 'pending',
     'Nadam': 'implemented',
     'Ballistic': 'implemented',
+    'Lion': 'implemented',
+    'Muon': 'implemented',
 }
 
 # Optimizers that require special handling
