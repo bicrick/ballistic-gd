@@ -107,6 +107,7 @@ OPTIMIZER_DEFAULTS = {
         'max_air_steps': 20,
         'collision_tol': 1e-3,
         'collision_subset_pct': 5.0,
+        'restitution': 0.0,  # Coefficient of restitution (0=inelastic, 1=elastic)
         'debug': True,
     },
     
