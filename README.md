@@ -1,4 +1,4 @@
-![Ballistic GD Visualization](ballistic-gd-image.png)
+<img src="ballistic-gd-image.png" alt="Ballistic GD Visualization" width="600">
 
 # Ballistic GD: Optimizer Comparison Framework
 
