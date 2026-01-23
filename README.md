@@ -2,6 +2,10 @@
 
 A clean, extensible framework for implementing and comparing optimization algorithms on MNIST and CIFAR-10 classification. Features a physics-inspired Ballistic optimizer alongside standard methods.
 
+## Repository Image
+
+The repository header image visualizes the Ballistic optimizer concept: a ball in ballistic flight through a loss landscape. The image generation prompt can be found in [`docs/image_generation_prompt.md`](docs/image_generation_prompt.md).
+
 ## Features
 
 - Clean optimizer registry system for easy extensibility
@@ -89,6 +93,8 @@ ballistic-gd/
 │   └── train.py             # Training loop with TensorBoard logging
 ├── main.py                  # CLI entry point
 ├── compare_optimizers.py    # Batch comparison script
+├── docs/                    # Documentation
+│   └── image_generation_prompt.md  # Prompt for generating repo header image
 ├── OPTIMIZERS.md            # Detailed optimizer documentation
 ├── README.md                # This file
 └── requirements.txt         # Python dependencies
